@@ -1,0 +1,91 @@
+{
+  "comments": [
+    {
+      "id": "c1",
+      "parent": null,
+      "account": "olimtoni7007@gmail.com",
+      "text": "Pikachu entered the arena like a hero and left like a AA battery.",
+      "mention": null
+    },
+    {
+      "id": "c1_r1",
+      "parent": "c1",
+      "account": "alimxan1122@gmail.com",
+      "text": "The only thing he charged was my phone — and even that failed.",
+      "mention": null
+    },
+    {
+      "id": "c1_r2",
+      "parent": "c1",
+      "account": "olimtoni7007@gmail.com",
+      "text": "Maybe next time he’ll evolve into something useful… like a power bank.",
+      "mention": "alimxan1122@gmail.com"
+    },
+
+    {
+      "id": "c2",
+      "parent": null,
+      "account": "alimxan1122@gmail.com",
+      "text": "Pikachu’s thunderbolt had so little power my Wi-Fi didn’t even lag.",
+      "mention": null
+    },
+    {
+      "id": "c2_r1",
+      "parent": "c2",
+      "account": "olimtoni7007@gmail.com",
+      "text": "Bro couldn’t even light up a small LED bulb.",
+      "mention": null
+    },
+    {
+      "id": "c2_r2",
+      "parent": "c2",
+      "account": "alimxan1122@gmail.com",
+      "text": "I’ve had more shocking experiences with a doorknob.",
+      "mention": "olimtoni7007@gmail.com"
+    },
+
+    {
+      "id": "c3",
+      "parent": null,
+      "account": "alimxan1122@gmail.com",
+      "text": "Every time Pikachu attacks, I hear Windows XP shutting down.",
+      "mention": null
+    },
+    {
+      "id": "c3_r1",
+      "parent": "c3",
+      "account": "olimtoni7007@gmail.com",
+      "text": "His electricity is like my motivation — barely exists.",
+      "mention": null
+    },
+    {
+      "id": "c3_r2",
+      "parent": "c3",
+      "account": "alimxan1122@gmail.com",
+      "text": "Someone plug him in before he faints from low battery.",
+      "mention": "olimtoni7007@gmail.com"
+    },
+
+    {
+      "id": "c4",
+      "parent": null,
+      "account": "olimtoni7007@gmail.com",
+      "text": "They said Pikachu is the mascot of power… they lied.",
+      "mention": null
+    },
+    {
+      "id": "c4_r1",
+      "parent": "c4",
+      "account": "alimxan1122@gmail.com",
+      "text": "More like the mascot of disappointment and weak voltage.",
+      "mention": null
+    },
+    {
+      "id": "c4_r2",
+      "parent": "c4",
+      "account": "olimtoni7007@gmail.com",
+      "text": "At this point, Team Rocket is stealing power banks instead.",
+      "mention": "alimxan1122@gmail.com"
+    }
+  ]
+}

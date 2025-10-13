@@ -14,7 +14,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	// Load conversation using the existing parser
+	// Load conversation
 	conv, err := conversation.Load(os.Args[1])
 	if err != nil {
 		fmt.Printf("Error loading conversation: %v\n", err)
@@ -26,96 +26,75 @@ func main() {
 		fmt.Printf("Invalid conversation: %v\n", err)
 		os.Exit(1)
 	}
-
-	// Build tree
-	tree, err := conv.BuildTree()
-	if err != nil {
-		fmt.Printf("Error building tree: %v\n", err)
-		os.Exit(1)
-	}
-	
 	// Display header
-	fmt.Println("\n" + strings.Repeat("═", 80))
-	fmt.Println("                     📊 CONVERSATION STRUCTURE VISUALIZATION")
-	fmt.Println(strings.Repeat("═", 80))
-	
+	fmt.Println("\n" + strings.Repeat("═", 70))
+	fmt.Println("          📊 CONVERSATION STRUCTURE VISUALIZATION")
+	fmt.Println(strings.Repeat("═", 70))
 	// Display statistics
-	stats := tree.GetStatistics()
+	stats := conv.GetStatistics()
 	fmt.Printf("\n📈 Statistics:\n")
 	fmt.Printf("   • Total comments: %d\n", stats["total"])
-	fmt.Printf("   • Top-level comments: %d\n", stats["top_level"])
-	fmt.Printf("   • Maximum depth: %d levels\n", stats["max_depth"])
-	
-	// Display account breakdown
+	fmt.Printf("   • Top-level: %d | Replies: %d\n", stats["top_level"], stats["replies"])
+	fmt.Printf("   • With @mentions: %d\n", stats["with_mentions"])
+
+	// Account breakdown
 	fmt.Printf("\n👥 Comments by Account:\n")
 	accounts := make(map[string]int)
-	for _, node := range tree.ByID {
-		accounts[node.Comment.Account]++
+	for _, comment := range conv.Comments {
+		accounts[comment.Account]++
 	}
 	for account, count := range accounts {
-		fmt.Printf("   • %s: %d comments\n", account, count)
+		fmt.Printf("   • %s: %d\n", account, count)
 	}
-	
-	fmt.Println("\n" + strings.Repeat("─", 80))
-	fmt.Println("\n🌳 Comment Tree:")
-	fmt.Println("")
-	
-	// Display tree
-	for i, node := range tree.TopLevel {
-		displayNode(node, "", i == len(tree.TopLevel)-1)
+
+	fmt.Println("\n" + strings.Repeat("─", 70))
+	fmt.Println("\n🌳 Comment Structure:")
+	fmt.Println()
+
+	// Display structure (simple 2-level view)
+	for _, comment := range conv.Comments {
+		if comment.Parent == nil {
+			// Top-level
+			fmt.Printf("├── [%s] %s\n", comment.ID, shortenEmail(comment.Account))
+			fmt.Printf("│   📝 \"%s\"\n", truncate(comment.Text, 60))
+
+			// Find replies
+			for _, reply := range conv.Comments {
+				if reply.Parent != nil && *reply.Parent == comment.ID {
+					mentionTag := ""
+					if reply.Mention != nil {
+						mentionTag = fmt.Sprintf(" [mentions @%s]", shortenEmail(*reply.Mention))
+					}
+					fmt.Printf("│\n│   ↳ [%s] %s%s\n", reply.ID, shortenEmail(reply.Account), mentionTag)
+					fmt.Printf("│       \"%s\"\n", truncate(reply.Text, 56))
+				}
+			}
+			fmt.Println("│")
+		}
 	}
-	
-	fmt.Println("\n" + strings.Repeat("═", 80))
-	
-	// Show posting order
+
+	fmt.Println(strings.Repeat("═", 70))
+
+	// Posting order
 	fmt.Println("\n📋 Posting Order:")
-	order := tree.GetPostOrder()
-	for i, node := range order {
-		indent := strings.Repeat("  ", node.Level)
-		fmt.Printf("%3d. %s[%s] %s\n", i+1, indent, node.Comment.ID, truncate(node.Comment.Text, 50))
+	order := conv.GetPostOrder()
+	for i, comment := range order {
+		indent := ""
+		if comment.Parent != nil {
+			indent = "  "
+		}
+		fmt.Printf("%3d. %s[%s] %s\n", i+1, indent, comment.ID, truncate(comment.Text, 50))
 	}
-	
+
 	fmt.Println()
 }
 
-func displayNode(node *conversation.TreeNode, prefix string, isLast bool) {
-	// Choose the connector
-	connector := "├── "
-	if isLast {
-		connector = "└── "
+func shortenEmail(email string) string {
+	parts := strings.Split(email, "@")
+	if len(parts) > 0 && len(parts[0]) > 15 {
+		return parts[0][:12] + "...@" + parts[1]
 	}
-	
-	// Format the account name (shortened for readability)
-	account := node.Comment.Account
-	if len(account) > 20 {
-		atIndex := strings.Index(account, "@")
-		if atIndex > 0 && atIndex < len(account) {
-			account = account[:atIndex] + "@..."
-		}
-	}
-	
-	// Format the text (truncate if too long)
-	text := truncate(node.Comment.Text, 50)
-	
-	// Display the node
-	fmt.Printf("%s%s[%s] %s\n", prefix, connector, node.Comment.ID, account)
-	fmt.Printf("%s    📝 \"%s\"\n", prefix, text)
-	
-	// Prepare prefix for children
-	childPrefix := prefix
-	if isLast {
-		childPrefix += "    "
-	} else {
-		childPrefix += "│   "
-	}
-	
-	// Display replies
-	for i, reply := range node.Replies {
-		if len(node.Replies) > 0 && i < len(node.Replies) {
-			fmt.Println(prefix + "│")
-		}
-		displayNode(reply, childPrefix, i == len(node.Replies)-1)
-	}
+	return email
 }
 
 func truncate(text string, maxLen int) string {

@@ -17,9 +17,6 @@ func main() {
 	if len(os.Args) < 2 {
 		fmt.Println("❌ Usage: go run cmd/poster/main.go <VIDEO_ID>")
 		fmt.Println("Example: go run cmd/poster/main.go dQw4w9WgXcQ")
-		fmt.Println("\n💡 To get video ID from YouTube URL:")
-		fmt.Println("   https://youtube.com/shorts/dQw4w9WgXcQ  → dQw4w9WgXcQ")
-		fmt.Println("   https://www.youtube.com/watch?v=dQw4w9WgXcQ → dQw4w9WgXcQ")
 		os.Exit(1)
 	}
 
@@ -47,21 +44,14 @@ func main() {
 		log.Fatalf("❌ Invalid conversation: %v", err)
 	}
 
-	// Build comment tree
-	tree, err := conv.BuildTree()
-	if err != nil {
-		log.Fatalf("❌ Failed to build comment tree: %v", err)
-	}
-
 	// Display statistics
-	stats := tree.GetStatistics()
+	stats := conv.GetStatistics()
 	fmt.Printf("\n📊 Comment Statistics:\n")
 	fmt.Printf("   • Total comments: %d\n", stats["total"])
-	fmt.Printf("   • Top-level comments: %d\n", stats["top_level"])
-	fmt.Printf("   • Maximum nesting depth: %d levels\n", stats["max_depth"])
-	fmt.Printf("   • Delay between comments: %d seconds\n", cfg.DelayBetweenCommentsSeconds)
+	fmt.Printf("   • Top-level: %d | Replies: %d\n", stats["top_level"], stats["replies"])
+	fmt.Printf("   • With @mentions: %d\n", stats["with_mentions"])
+	fmt.Printf("   • Delay: %d seconds\n", cfg.DelayBetweenCommentsSeconds)
 	
-	// Show comment distribution by account
 	fmt.Printf("\n👥 Comments per account:\n")
 	for _, account := range cfg.Accounts {
 		count := stats[fmt.Sprintf("account_%s", account.Email)]
@@ -70,9 +60,10 @@ func main() {
 	
 	fmt.Println("\n" + strings.Repeat("─", 60))
 
-	// Create YouTube clients for each account
+	// Create YouTube clients and get usernames
 	clients := make(map[string]*youtube.Client)
 	channelNames := make(map[string]string)
+	postedIDs := make(map[string]string) // Track posted comment IDs
 	
 	fmt.Println("\n🔐 Authenticating accounts...")
 	for _, account := range cfg.Accounts {
@@ -82,22 +73,19 @@ func main() {
 			log.Fatalf("❌ Failed to create client for %s: %v", account.Email, err)
 		}
 		
-		// Verify authentication by getting channel info
 		channel, err := client.GetChannelInfo()
 		if err != nil {
 			log.Printf("⚠️  Warning: Could not verify %s: %v", account.Email, err)
 		} else {
 			fmt.Printf("   ✅ %s (Channel: %s)\n", account.Email, channel.Snippet.Title)
 			
-			// NEW: Get YouTube channel name/handle
 			channelName, err := client.GetChannelName()
 			if err == nil && channelName != "" {
 				channelNames[account.Email] = channelName
 				fmt.Printf("      Username: %s\n", channelName)
 			} else {
-				// Fallback: use channel title with @
 				channelNames[account.Email] = "@" + channel.Snippet.Title
-				fmt.Printf("      Username: %s (using channel title)\n", channelNames[account.Email])
+				fmt.Printf("      Username: %s (using title)\n", channelNames[account.Email])
 			}
 		}
 		
@@ -109,52 +97,47 @@ func main() {
 	fmt.Println()
 
 	// Post comments in order
-	postOrder := tree.GetPostOrder()
+	postOrder := conv.GetPostOrder()
 	totalComments := len(postOrder)
 	successCount := 0
 	failureCount := 0
 
-	for i, node := range postOrder {
-		client, exists := clients[node.Comment.Account]
+	for i, comment := range postOrder {
+		client, exists := clients[comment.Account]
 		if !exists {
-			log.Printf("⚠️  [%d/%d] Skipping comment %s: account %s not configured", 
-				i+1, totalComments, node.Comment.ID, node.Comment.Account)
+			log.Printf("⚠️  [%d/%d] Skipping %s: account not configured", 
+				i+1, totalComments, comment.ID)
 			failureCount++
 			continue
 		}
 
-		// Create visual indent based on nesting level
-		indent := strings.Repeat("  ", node.Level)
+		// Visual indent for replies
+		indent := ""
 		arrow := ""
-		if node.Level > 0 {
+		if comment.Parent != nil {
+			indent = "  "
 			arrow = "↳ "
 		}
 
-		// Display comment info
 		fmt.Printf("[%d/%d] %s%s💬 %s (%s)\n", 
-			i+1, totalComments, indent, arrow, node.Comment.Account, node.Comment.ID)
+			i+1, totalComments, indent, arrow, comment.Account, comment.ID)
 		
-		// Prepare text to post
-		textToPost := node.Comment.Text
-		
-		// NEW: If this comment has a mention, add it to the text
-		if node.Comment.Mention != nil && *node.Comment.Mention != "" {
-			mentionName := channelNames[*node.Comment.Mention]
+		// Prepare text with mention
+		textToPost := comment.Text
+		if comment.Mention != nil && *comment.Mention != "" {
+			mentionName := channelNames[*comment.Mention]
 			if mentionName == "" {
-				// Fallback: extract username from email
-				parts := strings.Split(*node.Comment.Mention, "@")
+				parts := strings.Split(*comment.Mention, "@")
 				mentionName = "@" + parts[0]
 			}
 			
-			// Only add mention if not already in text
-			if !strings.Contains(textToPost, mentionName) && !strings.Contains(textToPost, "@") {
+			if !strings.Contains(textToPost, "@") {
 				textToPost = mentionName + " " + textToPost
 			}
 			
 			fmt.Printf("%s     [Mentioning: %s]\n", indent, mentionName)
 		}
 		
-		// Truncate text for display if too long
 		displayText := textToPost
 		if len(displayText) > 100 {
 			displayText = displayText[:97] + "..."
@@ -164,67 +147,62 @@ func main() {
 		var commentID string
 		var err error
 
-		if node.Comment.Parent == nil {
-			// Post top-level comment
+		if comment.Parent == nil {
+			// Post top-level
 			commentID, err = client.PostTopLevelComment(videoID, textToPost)
 			if err != nil {
-				fmt.Printf("%s     ❌ Failed to post: %v\n\n", indent, err)
+				fmt.Printf("%s     ❌ Failed: %v\n\n", indent, err)
 				failureCount++
 				continue
 			}
-			fmt.Printf("%s     ✅ Posted as top-level comment (ID: %s)\n", indent, commentID[:8]+"...")
+			fmt.Printf("%s     ✅ Posted as top-level (ID: %s)\n", indent, commentID[:8]+"...")
 		} else {
-			// Find parent's posted ID
-			parentPostedID, exists := tree.GetPostedID(*node.Comment.Parent)
+			// Post reply
+			parentID, exists := postedIDs[*comment.Parent]
 			if !exists {
-				fmt.Printf("%s     ❌ Failed: parent comment '%s' was not posted\n\n", 
-					indent, *node.Comment.Parent)
+				fmt.Printf("%s     ❌ Failed: parent '%s' was not posted\n\n", indent, *comment.Parent)
 				failureCount++
 				continue
 			}
 
-			// Post as reply
-			commentID, err = client.PostReply(parentPostedID, textToPost)
+			commentID, err = client.PostReply(parentID, textToPost)
 			if err != nil {
-				fmt.Printf("%s     ❌ Failed to post reply: %v\n\n", indent, err)
+				fmt.Printf("%s     ❌ Failed: %v\n\n", indent, err)
 				failureCount++
 				continue
 			}
 			fmt.Printf("%s     ✅ Posted as reply to %s (ID: %s)\n", 
-				indent, *node.Comment.Parent, commentID[:8]+"...")
+				indent, *comment.Parent, commentID[:8]+"...")
 		}
 
-		// Store the posted comment ID
-		tree.SetPostedID(node.Comment.ID, commentID)
+		postedIDs[comment.ID] = commentID
 		successCount++
 
-		// Wait before next comment (except for the last one)
+		// Delay
 		if i < totalComments-1 && cfg.DelayBetweenCommentsSeconds > 0 {
-			fmt.Printf("\n%s⏳ Waiting %d seconds before next comment...\n\n", 
-				strings.Repeat(" ", len(indent)), cfg.DelayBetweenCommentsSeconds)
+			fmt.Printf("\n%s⏳ Waiting %d seconds...\n\n", indent, cfg.DelayBetweenCommentsSeconds)
 			time.Sleep(time.Duration(cfg.DelayBetweenCommentsSeconds) * time.Second)
 		} else {
 			fmt.Println()
 		}
 	}
 
-	// Display summary
+	// Summary
 	fmt.Println(strings.Repeat("─", 60))
 	fmt.Printf("\n📈 Summary:\n")
-	fmt.Printf("   • Total comments: %d\n", totalComments)
-	fmt.Printf("   • Successfully posted: %d ✅\n", successCount)
+	fmt.Printf("   • Total: %d\n", totalComments)
+	fmt.Printf("   • Success: %d ✅\n", successCount)
 	if failureCount > 0 {
-		fmt.Printf("   • Failed to post: %d ❌\n", failureCount)
+		fmt.Printf("   • Failed: %d ❌\n", failureCount)
 	}
 	
 	if successCount == totalComments {
-		fmt.Println("\n🎉 All comments posted successfully!")
+		fmt.Println("\n🎉 All comments posted!")
 	} else if successCount > 0 {
-		fmt.Printf("\n⚠️  Partially completed: %d/%d comments posted\n", successCount, totalComments)
+		fmt.Printf("\n⚠️  Partial: %d/%d posted\n", successCount, totalComments)
 	} else {
-		fmt.Println("\n❌ Failed to post any comments")
+		fmt.Println("\n❌ No comments posted")
 	}
 	
-	// Show video URL for convenience
-	fmt.Printf("\n🔗 View comments at: https://www.youtube.com/watch?v=%s\n", videoID)
+	fmt.Printf("\n🔗 View: https://www.youtube.com/watch?v=%s\n", videoID)
 }

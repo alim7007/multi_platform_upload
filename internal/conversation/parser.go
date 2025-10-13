@@ -20,21 +20,6 @@ type Conversation struct {
 	Comments []Comment `json:"comments"`
 }
 
-// CommentTree represents the organized comment structure
-type CommentTree struct {
-	TopLevel []*TreeNode
-	ByID     map[string]*TreeNode
-	PostedIDs map[string]string // maps internal IDs to YouTube comment IDs
-}
-
-// TreeNode represents a comment and its replies
-type TreeNode struct {
-	Comment  Comment
-	Replies  []*TreeNode
-	PostedID string // YouTube comment ID after posting
-	Level    int    // nesting level (0 for top-level)
-}
-
 // Load reads and parses the conversation file
 func Load(filename string) (*Conversation, error) {
 	data, err := os.ReadFile(filename)
@@ -50,124 +35,6 @@ func Load(filename string) (*Conversation, error) {
 	return &conv, nil
 }
 
-// BuildTree constructs a tree structure from flat comments
-func (c *Conversation) BuildTree() (*CommentTree, error) {
-	tree := &CommentTree{
-		TopLevel:  make([]*TreeNode, 0),
-		ByID:      make(map[string]*TreeNode),
-		PostedIDs: make(map[string]string),
-	}
-
-	// First pass: create all nodes
-	for _, comment := range c.Comments {
-		node := &TreeNode{
-			Comment: comment,
-			Replies: make([]*TreeNode, 0),
-			Level:   0, // will be set properly in second pass
-		}
-		tree.ByID[comment.ID] = node
-	}
-
-	// Second pass: build parent-child relationships and set levels
-	for _, comment := range c.Comments {
-		node := tree.ByID[comment.ID]
-		
-		if comment.Parent == nil {
-			// Top-level comment
-			node.Level = 0
-			tree.TopLevel = append(tree.TopLevel, node)
-		} else {
-			// Reply to another comment
-			parent, exists := tree.ByID[*comment.Parent]
-			if !exists {
-				return nil, fmt.Errorf("parent comment '%s' not found for comment '%s'", *comment.Parent, comment.ID)
-			}
-			node.Level = parent.Level + 1
-			parent.Replies = append(parent.Replies, node)
-		}
-	}
-
-	return tree, nil
-}
-
-// GetPostOrder returns comments in the order they should be posted
-// Parents are always posted before their children
-func (t *CommentTree) GetPostOrder() []*TreeNode {
-	var order []*TreeNode
-	
-	// Process each top-level comment and its replies
-	for _, topLevel := range t.TopLevel {
-		order = append(order, t.traverseDepthFirst(topLevel)...)
-	}
-	
-	return order
-}
-
-// traverseDepthFirst performs a depth-first traversal of the comment tree
-func (t *CommentTree) traverseDepthFirst(node *TreeNode) []*TreeNode {
-	result := []*TreeNode{node}
-	
-	for _, reply := range node.Replies {
-		result = append(result, t.traverseDepthFirst(reply)...)
-	}
-	
-	return result
-}
-
-// GetStatistics returns statistics about the comment tree
-func (t *CommentTree) GetStatistics() map[string]int {
-	stats := make(map[string]int)
-	stats["total"] = len(t.ByID)
-	stats["top_level"] = len(t.TopLevel)
-	
-	// Count comments by level
-	maxLevel := 0
-	for _, node := range t.ByID {
-		levelKey := fmt.Sprintf("level_%d", node.Level)
-		stats[levelKey]++
-		if node.Level > maxLevel {
-			maxLevel = node.Level
-		}
-	}
-	stats["max_depth"] = maxLevel
-	
-	// Count comments by account
-	accountCounts := make(map[string]int)
-	for _, node := range t.ByID {
-		accountCounts[node.Comment.Account]++
-	}
-	
-	for account, count := range accountCounts {
-		stats[fmt.Sprintf("account_%s", account)] = count
-	}
-	
-	return stats
-}
-
-// FindNode finds a node by its internal ID
-func (t *CommentTree) FindNode(id string) (*TreeNode, bool) {
-	node, exists := t.ByID[id]
-	return node, exists
-}
-
-// SetPostedID stores the YouTube comment ID for an internal comment ID
-func (t *CommentTree) SetPostedID(internalID, youtubeID string) error {
-	node, exists := t.ByID[internalID]
-	if !exists {
-		return fmt.Errorf("comment with ID '%s' not found", internalID)
-	}
-	node.PostedID = youtubeID
-	t.PostedIDs[internalID] = youtubeID
-	return nil
-}
-
-// GetPostedID retrieves the YouTube comment ID for an internal comment ID
-func (t *CommentTree) GetPostedID(internalID string) (string, bool) {
-	id, exists := t.PostedIDs[internalID]
-	return id, exists
-}
-
-// Validate checks if the conversation structure is valid
 func (c *Conversation) Validate() error {
 	if len(c.Comments) == 0 {
 		return fmt.Errorf("conversation is empty")
@@ -196,66 +63,80 @@ func (c *Conversation) Validate() error {
 	for _, comment := range c.Comments {
 		if comment.Parent != nil {
 			if !seen[*comment.Parent] {
-				return fmt.Errorf("comment %s references non-existent parent: %s", comment.ID, *comment.Parent)
-			}
-		}
-	}
-
-	// NEW: Check all replies point to top-level comments only (YouTube 2-level limit)
-	for _, comment := range c.Comments {
-		if comment.Parent != nil {
-			parent := c.getCommentByID(*comment.Parent)
-			if parent == nil {
 				return fmt.Errorf("comment %s: parent '%s' not found", comment.ID, *comment.Parent)
 			}
+			// Check parent is top-level (YouTube 2-level limit)
+			parent := c.getCommentByID(*comment.Parent)
 			if parent.Parent != nil {
-				return fmt.Errorf("comment %s: parent '%s' is not a top-level comment (YouTube allows only 2 levels)", 
+				return fmt.Errorf("comment %s: parent '%s' must be a top-level comment (YouTube only allows 2 levels)", 
 					comment.ID, *comment.Parent)
 			}
 		}
 	}
 
-	// Check for circular references
-	if err := c.checkCircularReferences(); err != nil {
-		return err
-	}
-
 	return nil
 }
 
-// checkCircularReferences detects circular parent-child relationships
-func (c *Conversation) checkCircularReferences() error {
-	// Build parent map
-	parentMap := make(map[string]string)
+// GetPostOrder returns comments in posting order (top-level first, then their replies)
+func (c *Conversation) GetPostOrder() []Comment {
+	var order []Comment
+	
+	// First pass: all top-level comments
 	for _, comment := range c.Comments {
-		if comment.Parent != nil {
-			parentMap[comment.ID] = *comment.Parent
+		if comment.Parent == nil {
+			order = append(order, comment)
 		}
 	}
+	
+	// Second pass: all replies (grouped by parent)
+	for _, topLevel := range order {
+		for _, comment := range c.Comments {
+			if comment.Parent != nil && *comment.Parent == topLevel.ID {
+				order = append(order, comment)
+			}
+		}
+	}
+	
+	return order
+}
 
-	// Check each comment for circular references
+// GetStatistics returns stats about comments
+func (c *Conversation) GetStatistics() map[string]int {
+	stats := make(map[string]int)
+	stats["total"] = len(c.Comments)
+	
+	topLevel := 0
+	replies := 0
+	mentions := 0
+	
+	accountCounts := make(map[string]int)
+	
 	for _, comment := range c.Comments {
-		visited := make(map[string]bool)
-		current := comment.ID
+		if comment.Parent == nil {
+			topLevel++
+		} else {
+			replies++
+		}
 		
-		for {
-			if visited[current] {
-				return fmt.Errorf("circular reference detected involving comment: %s", comment.ID)
-			}
-			visited[current] = true
-			
-			parent, hasParent := parentMap[current]
-			if !hasParent {
-				break // Reached a top-level comment
-			}
-			current = parent
+		if comment.Mention != nil {
+			mentions++
 		}
+		
+		accountCounts[comment.Account]++
 	}
-
-	return nil
+	
+	stats["top_level"] = topLevel
+	stats["replies"] = replies
+	stats["with_mentions"] = mentions
+	
+	for account, count := range accountCounts {
+		stats[fmt.Sprintf("account_%s", account)] = count
+	}
+	
+	return stats
 }
 
-// getCommentByID finds a comment by its ID
+// getCommentByID finds a comment by ID
 func (c *Conversation) getCommentByID(id string) *Comment {
 	for i := range c.Comments {
 		if c.Comments[i].ID == id {

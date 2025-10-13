@@ -15,30 +15,23 @@ A sophisticated Go application for automating YouTube comment threads with multi
 
 ```
 youtube_project/
-├── cmd/
-│   ├── auth/
-│   │   └── main.go           # OAuth authentication tool
-│   └── poster/
-│       └── main.go           # Comment posting tool
-├── internal/
-│   ├── browser/
-│   │   └── browser.go        # Cross-platform browser launcher
-│   ├── config/
-│   │   └── config.go         # Configuration management
-│   ├── conversation/
-│   │   └── parser.go         # Comment tree parser
+├── cmd/                          ← Executable programs
+│   ├── auth/main.go              ← Run to authenticate accounts
+│   └── poster/main.go            ← Run to post comments
+├── internal/                     ← Core logic (reusable code)
+│   ├── browser/browser.go        ← Opens browser
+│   ├── config/config.go          ← Loads config.json
+│   ├── conversation/parser.go    ← Parses comments & builds tree
 │   └── youtube/
-│       ├── client.go         # YouTube API client
-│       └── comment.go        # Comment operations
-├── tokens/                   # OAuth tokens (auto-created)
-├── tools/
-│   ├── convert.go           # Format converter
-│   └── visualize.go         # Tree visualizer
-├── config.json              # Application configuration
-├── conversation.json        # Comment thread definition
-├── credentials.json         # Google OAuth credentials
-├── go.mod
-└── go.sum
+│       ├── client.go             ← Creates YouTube API connection
+│       └── comment.go            ← Posts comments to YouTube
+├── tools/                        ← Helper utilities
+│   ├── convert/main.go           ← Converts old format
+│   └── visualize/main.go         ← Shows comment tree
+├── tokens/                       ← OAuth tokens (auto-generated)
+├── config.json                   ← Your settings
+├── conversation.json             ← Your comments
+└── credentials.json              ← Google API credentials
 ```
 
 ## 🚀 Quick Start

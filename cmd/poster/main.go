@@ -72,6 +72,8 @@ func main() {
 
 	// Create YouTube clients for each account
 	clients := make(map[string]*youtube.Client)
+	channelNames := make(map[string]string)
+	
 	fmt.Println("\n🔐 Authenticating accounts...")
 	for _, account := range cfg.Accounts {
 		tokenPath := filepath.Join(cfg.TokensDirectory, account.TokenFile)
@@ -86,6 +88,17 @@ func main() {
 			log.Printf("⚠️  Warning: Could not verify %s: %v", account.Email, err)
 		} else {
 			fmt.Printf("   ✅ %s (Channel: %s)\n", account.Email, channel.Snippet.Title)
+			
+			// NEW: Get YouTube channel name/handle
+			channelName, err := client.GetChannelName()
+			if err == nil && channelName != "" {
+				channelNames[account.Email] = channelName
+				fmt.Printf("      Username: %s\n", channelName)
+			} else {
+				// Fallback: use channel title with @
+				channelNames[account.Email] = "@" + channel.Snippet.Title
+				fmt.Printf("      Username: %s (using channel title)\n", channelNames[account.Email])
+			}
 		}
 		
 		clients[account.Email] = client
@@ -121,8 +134,28 @@ func main() {
 		fmt.Printf("[%d/%d] %s%s💬 %s (%s)\n", 
 			i+1, totalComments, indent, arrow, node.Comment.Account, node.Comment.ID)
 		
+		// Prepare text to post
+		textToPost := node.Comment.Text
+		
+		// NEW: If this comment has a mention, add it to the text
+		if node.Comment.Mention != nil && *node.Comment.Mention != "" {
+			mentionName := channelNames[*node.Comment.Mention]
+			if mentionName == "" {
+				// Fallback: extract username from email
+				parts := strings.Split(*node.Comment.Mention, "@")
+				mentionName = "@" + parts[0]
+			}
+			
+			// Only add mention if not already in text
+			if !strings.Contains(textToPost, mentionName) && !strings.Contains(textToPost, "@") {
+				textToPost = mentionName + " " + textToPost
+			}
+			
+			fmt.Printf("%s     [Mentioning: %s]\n", indent, mentionName)
+		}
+		
 		// Truncate text for display if too long
-		displayText := node.Comment.Text
+		displayText := textToPost
 		if len(displayText) > 100 {
 			displayText = displayText[:97] + "..."
 		}
@@ -133,7 +166,7 @@ func main() {
 
 		if node.Comment.Parent == nil {
 			// Post top-level comment
-			commentID, err = client.PostTopLevelComment(videoID, node.Comment.Text)
+			commentID, err = client.PostTopLevelComment(videoID, textToPost)
 			if err != nil {
 				fmt.Printf("%s     ❌ Failed to post: %v\n\n", indent, err)
 				failureCount++
@@ -151,7 +184,7 @@ func main() {
 			}
 
 			// Post as reply
-			commentID, err = client.PostReply(parentPostedID, node.Comment.Text)
+			commentID, err = client.PostReply(parentPostedID, textToPost)
 			if err != nil {
 				fmt.Printf("%s     ❌ Failed to post reply: %v\n\n", indent, err)
 				failureCount++

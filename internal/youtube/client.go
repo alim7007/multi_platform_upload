@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google"
@@ -69,4 +70,32 @@ func (c *Client) GetChannelInfo() (*youtube.Channel, error) {
 	}
 
 	return response.Items[0], nil
+}
+
+// GetChannelName retrieves the display name/handle for the authenticated channel
+func (c *Client) GetChannelName() (string, error) {
+	call := c.Service.Channels.List([]string{"snippet"}).Mine(true)
+	response, err := call.Do()
+	if err != nil {
+		return "", fmt.Errorf("failed to get channel info: %w", err)
+	}
+
+	if len(response.Items) == 0 {
+		return "", fmt.Errorf("no channel found for this account")
+	}
+
+	channel := response.Items[0]
+	
+	// Try to get custom URL (like @username)
+	if channel.Snippet.CustomUrl != "" {
+		// CustomUrl already includes @ or doesn't, so normalize it
+		customUrl := channel.Snippet.CustomUrl
+		if !strings.HasPrefix(customUrl, "@") {
+			customUrl = "@" + customUrl
+		}
+		return customUrl, nil
+	}
+
+	// Fallback to channel title
+	return "@" + channel.Snippet.Title, nil
 }

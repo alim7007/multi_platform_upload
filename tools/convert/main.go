@@ -160,22 +160,22 @@ func convertToNewFormat(old OldFormat) NewFormat {
 }
 
 // Alternative: Create a simple linear conversation (all top-level)
-func convertToLinearFormat(old OldFormat) NewFormat {
-	var comments []Comment
-	commentCounter := 1
+// func convertToLinearFormat(old OldFormat) NewFormat {
+// 	var comments []Comment
+// 	commentCounter := 1
 	
-	for _, item := range old.Conversation {
-		for account, text := range item {
-			comment := Comment{
-				ID:      fmt.Sprintf("comment_%d", commentCounter),
-				Parent:  nil, // All comments are top-level
-				Account: account,
-				Text:    text,
-			}
-			commentCounter++
-			comments = append(comments, comment)
-		}
-	}
+// 	for _, item := range old.Conversation {
+// 		for account, text := range item {
+// 			comment := Comment{
+// 				ID:      fmt.Sprintf("comment_%d", commentCounter),
+// 				Parent:  nil, // All comments are top-level
+// 				Account: account,
+// 				Text:    text,
+// 			}
+// 			commentCounter++
+// 			comments = append(comments, comment)
+// 		}
+// 	}
 	
-	return NewFormat{Comments: comments}
-}
+// 	return NewFormat{Comments: comments}
+// }

@@ -12,6 +12,7 @@ type Comment struct {
 	Parent  *string `json:"parent"` // pointer to handle null values properly
 	Account string  `json:"account"`
 	Text    string  `json:"text"`
+	Mention *string `json:"mention"`
 }
 
 // Conversation holds all comments
@@ -200,6 +201,20 @@ func (c *Conversation) Validate() error {
 		}
 	}
 
+	// NEW: Check all replies point to top-level comments only (YouTube 2-level limit)
+	for _, comment := range c.Comments {
+		if comment.Parent != nil {
+			parent := c.getCommentByID(*comment.Parent)
+			if parent == nil {
+				return fmt.Errorf("comment %s: parent '%s' not found", comment.ID, *comment.Parent)
+			}
+			if parent.Parent != nil {
+				return fmt.Errorf("comment %s: parent '%s' is not a top-level comment (YouTube allows only 2 levels)", 
+					comment.ID, *comment.Parent)
+			}
+		}
+	}
+
 	// Check for circular references
 	if err := c.checkCircularReferences(); err != nil {
 		return err
@@ -237,5 +252,15 @@ func (c *Conversation) checkCircularReferences() error {
 		}
 	}
 
+	return nil
+}
+
+// getCommentByID finds a comment by its ID
+func (c *Conversation) getCommentByID(id string) *Comment {
+	for i := range c.Comments {
+		if c.Comments[i].ID == id {
+			return &c.Comments[i]
+		}
+	}
 	return nil
 }

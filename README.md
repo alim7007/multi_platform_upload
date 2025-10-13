@@ -187,3 +187,21 @@ go run cmd/poster/main.go dQw4w9WgXcQ
 #        "I agree!"
 #        ✅ Posted as reply
 ```
+
+###########################################################################
+###########################################################################
+###########################################################################
+###########################################################################
+
+## 🤖 Telegram Bot Usage
+
+### Setup
+
+1. **Create Telegram Bot:**
+   - Talk to [@BotFather](https://t.me/BotFather) on Telegram
+   - Send `/newbot` and follow instructions
+   - Save your bot token
+
+2. **Set Environment Variable:**
+```bash
+   export TELEGRAM_BOT_TOKEN="your_bot_token_here"

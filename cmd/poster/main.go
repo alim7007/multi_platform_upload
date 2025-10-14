@@ -1,6 +1,7 @@
 package main
 
 import (
+	"flag"
 	"fmt"
 	"log"
 	"os"
@@ -14,18 +15,31 @@ import (
 )
 
 func main() {
-	if len(os.Args) < 2 {
-		fmt.Println("❌ Usage: go run cmd/poster/main.go <VIDEO_ID>")
-		fmt.Println("Example: go run cmd/poster/main.go dQw4w9WgXcQ")
+	// Command line flags
+	conversationPath := flag.String("conversation", "conversation.json", "Path to conversation.json")
+	configPath := flag.String("config", "config.json", "Path to config.json")
+	flag.Parse()
+
+	// Get video ID from arguments
+	if len(flag.Args()) < 1 {
+		fmt.Println("❌ Usage: go run cmd/poster/main.go [options] <VIDEO_ID>")
+		fmt.Println("\nOptions:")
+		fmt.Println("  -conversation string")
+		fmt.Println("        Path to conversation.json (default \"conversation.json\")")
+		fmt.Println("  -config string")
+		fmt.Println("        Path to config.json (default \"config.json\")")
+		fmt.Println("\nExamples:")
+		fmt.Println("  go run cmd/poster/main.go dQw4w9WgXcQ")
+		fmt.Println("  go run cmd/poster/main.go -conversation bot_data/user_123.json dQw4w9WgXcQ")
 		os.Exit(1)
 	}
 
-	videoID := os.Args[1]
+	videoID := flag.Args()[0]
 	fmt.Printf("🎬 Video ID: %s\n", videoID)
 	fmt.Println(strings.Repeat("─", 60))
 
 	// Load configuration
-	cfg, err := config.Load("config.json")
+	cfg, err := config.Load(*configPath)
 	if err != nil {
 		log.Fatalf("❌ Failed to load config: %v", err)
 	}
@@ -34,10 +48,10 @@ func main() {
 		log.Fatalf("❌ Invalid config: %v", err)
 	}
 
-	// Load conversation
-	conv, err := conversation.Load(cfg.ConversationFile)
+	// Load conversation (from specified path)
+	conv, err := conversation.Load(*conversationPath)
 	if err != nil {
-		log.Fatalf("❌ Failed to load conversation: %v", err)
+		log.Fatalf("❌ Failed to load conversation from %s: %v", *conversationPath, err)
 	}
 
 	if err := conv.Validate(); err != nil {
@@ -50,10 +64,10 @@ func main() {
 	fmt.Printf("   • Total comments: %d\n", stats["total"])
 	fmt.Printf("   • Top-level: %d | Replies: %d\n", stats["top_level"], stats["replies"])
 	fmt.Printf("   • With @mentions: %d\n", stats["with_mentions"])
-	fmt.Printf("   • Delay: %d seconds\n", cfg.DelayBetweenCommentsSeconds)
+	fmt.Printf("   • Delay: %d seconds\n", cfg.YouTube.DelayBetweenCommentsSeconds)
 	
 	fmt.Printf("\n👥 Comments per account:\n")
-	for _, account := range cfg.Accounts {
+	for _, account := range cfg.YouTube.Accounts {
 		count := stats[fmt.Sprintf("account_%s", account.Email)]
 		fmt.Printf("   • %s: %d comments\n", account.Email, count)
 	}
@@ -63,12 +77,12 @@ func main() {
 	// Create YouTube clients and get usernames
 	clients := make(map[string]*youtube.Client)
 	channelNames := make(map[string]string)
-	postedIDs := make(map[string]string) // Track posted comment IDs
+	postedIDs := make(map[string]string)
 	
 	fmt.Println("\n🔐 Authenticating accounts...")
-	for _, account := range cfg.Accounts {
-		tokenPath := filepath.Join(cfg.TokensDirectory, account.TokenFile)
-		client, err := youtube.NewClient(cfg.CredentialsFile, tokenPath, account.Email)
+	for _, account := range cfg.YouTube.Accounts {
+		tokenPath := filepath.Join(cfg.YouTube.TokensDirectory, account.TokenFile)
+		client, err := youtube.NewClient(cfg.YouTube.CredentialsFile, tokenPath, account.Email)
 		if err != nil {
 			log.Fatalf("❌ Failed to create client for %s: %v", account.Email, err)
 		}
@@ -179,9 +193,9 @@ func main() {
 		successCount++
 
 		// Delay
-		if i < totalComments-1 && cfg.DelayBetweenCommentsSeconds > 0 {
-			fmt.Printf("\n%s⏳ Waiting %d seconds...\n\n", indent, cfg.DelayBetweenCommentsSeconds)
-			time.Sleep(time.Duration(cfg.DelayBetweenCommentsSeconds) * time.Second)
+		if i < totalComments-1 && cfg.YouTube.DelayBetweenCommentsSeconds > 0 {
+			fmt.Printf("\n%s⏳ Waiting %d seconds...\n\n", indent, cfg.YouTube.DelayBetweenCommentsSeconds)
+			time.Sleep(time.Duration(cfg.YouTube.DelayBetweenCommentsSeconds) * time.Second)
 		} else {
 			fmt.Println()
 		}

@@ -1,52 +1,65 @@
-## YouTube Comment Bot - Simple 2-Level Edition
+## File: `README.md` (Short & Clear)
 
-Auto-post YouTube comments with multiple accounts. Supports top-level comments and replies with @mentions (YouTube's 2-level limit).
+```markdown
+# YouTube Comment Bot
+
+Automate YouTube comment posting with multiple accounts. Post comments via command-line or Telegram bot with support for 2-level conversations and @mentions.
 
 ---
 
 ## 🚀 Quick Setup
 
-### 1. Google Cloud Setup
-1. Create project at [Google Cloud Console](https://console.cloud.google.com/)
-2. Enable **YouTube Data API v3**
-3. Create **OAuth 2.0 Desktop App** credentials
-4. Download as `credentials.json`
-5. Add test users (your Gmail accounts)
+### 1. Prerequisites
 
-### 2. Install & Configure
+- Go 1.21+
+- Google Cloud Project with YouTube Data API v3 enabled
+- OAuth 2.0 credentials (download as `credentials.json`)
+
+### 2. Install
 
 ```bash
-# Initialize project
-go mod init github.com/alim7007/youtube_project
-go get google.golang.org/api/youtube/v3
-go get golang.org/x/oauth2/google
+git clone https://github.com/yourusername/youtube_project.git
+cd youtube_project
+go mod download
+```
 
-# Create config.json
+### 3. Configure
+
+Create `config.json`:
+
+```json
 {
   "accounts": [
     {
       "email": "account1@gmail.com",
       "token_file": "token_account1@gmail.com.json"
+    },
+    {
+      "email": "account2@gmail.com",
+      "token_file": "token_account2@gmail.com.json"
     }
   ],
-  "delay_between_comments_seconds": 30,
+  "delay_between_comments_seconds": 60,
   "credentials_file": "credentials.json",
   "conversation_file": "conversation.json",
   "tokens_directory": "tokens"
 }
 ```
 
-### 3. Authenticate Accounts
+### 4. Authenticate
 
 ```bash
 go run cmd/auth/main.go account1@gmail.com
+go run cmd/auth/main.go account2@gmail.com
 ```
 
 ---
 
-## 💬 Conversation Format
+## 💬 Usage
 
-**Simple 2-level structure:**
+### Option A: Command-Line
+
+Create `conversation.json`:
 
 ```json
 {
@@ -55,153 +68,89 @@ go run cmd/auth/main.go account1@gmail.com
       "id": "c1",
       "parent": null,
       "account": "account1@gmail.com",
-      "text": "Top-level comment",
+      "text": "Great video!",
       "mention": null
     },
     {
-      "id": "r1",
+      "id": "c1_r1",
       "parent": "c1",
       "account": "account2@gmail.com",
-      "text": "First reply",
-      "mention": null
-    },
-    {
-      "id": "r2",
-      "parent": "c1",
-      "account": "account3@gmail.com",
-      "text": "Replying to first person",
-      "mention": "account2@gmail.com"
+      "text": "I agree!",
+      "mention": "account1@gmail.com"
     }
   ]
 }
 ```
 
-**Fields:**
-- `id` - Unique name (can be anything: c1, r1, comment_5, etc.)
-- `parent` - `null` for top-level, or ID of top-level comment for replies
-- `account` - Email of poster
-- `text` - Comment text
-- `mention` - Email to @mention (fetches real YouTube username)
-
-**Result on YouTube:**
-```
-😊 account1: Top-level comment
-  ↳ 😊 account2: First reply
-  ↳ 😊 account3: @account2_username Replying to first person
-```
-
----
-
-## 🎯 Usage
+Post comments:
 
 ```bash
-# Post comments
 go run cmd/poster/main.go VIDEO_ID
-
-# Example
-go run cmd/poster/main.go dQw4w9WgXcQ
+go run cmd/poster/main.go -conversation custom.json VIDEO_ID
 ```
 
-**Get video ID:**
-- `youtube.com/watch?v=dQw4w9WgXcQ` → `dQw4w9WgXcQ`
-- `youtu.be/dQw4w9WgXcQ` → `dQw4w9WgXcQ`
+### Option B: Telegram Bot
+
+Start bot:
+
+```bash
+export TELEGRAM_BOT_TOKEN="your_token"
+go run cmd/bot/main.go
+```
+
+Usage:
+1. Send JSON to bot
+2. Send video ID
+3. Watch live progress
 
 ---
 
-## 🛠️ Project Structure
+## 📁 Project Structure
 
 ```
 youtube_project/
 ├── cmd/
-│   ├── auth/main.go       - Authenticate accounts
-│   └── poster/main.go     - Post comments
+│   ├── auth/main.go           # Authenticate accounts
+│   ├── poster/main.go         # Post comments via CLI
+│   └── bot/main.go            # Telegram bot
 ├── internal/
-│   ├── browser/           - Open browser for OAuth
-│   ├── config/            - Load config.json
-│   ├── conversation/      - Parse conversation.json
-│   └── youtube/           - YouTube API calls
-├── tokens/                - OAuth tokens (auto-generated)
-├── config.json            - Settings
-├── conversation.json      - Your comments
-└── credentials.json       - Google OAuth credentials
+│   ├── config/                # Config parser
+│   ├── conversation/          # JSON parser
+│   ├── youtube/               # YouTube API
+│   └── telegram/              # Bot logic
+├── config.json                # Your configuration
+├── platform_config.json       # Your platform configuration
+├── conversation.json          # Comments (for CLI)
+├── credentials.json           # Google OAuth
+└── tokens/                    # Auth tokens (auto-generated)
 ```
 
 ---
 
-## ⚙️ Configuration Tips
+## 🔐 Security
 
-**Delays:**
-- Testing: 10-20 seconds
-- Production: 30-60 seconds (more natural)
+Never commit these files:
 
-**Limits:**
-- YouTube API: 10,000 units/day default
-- Each comment: 50 units
-- Max ~200 comments/day
-
----
-
-## 🐛 Common Issues
-
-| Error | Fix |
-|-------|-----|
-| `403: forbidden` | Verify phone on YouTube channel |
-| `parent must be top-level` | All replies must point to top-level comments only |
-| `quotaExceeded` | Hit daily API limit, wait 24h |
-| `Failed to get channel info` | Re-authenticate: `go run cmd/auth/main.go EMAIL` |
-
----
-
-## 🔒 Security
-
-Add to `.gitignore`:
 ```
 credentials.json
+config.json
 tokens/
-*.token.json
+bot_conversations/
 ```
+
+If accidentally committed, remove from Git history:
+
+```bash
+git filter-repo --invert-paths --path credentials.json --path tokens/ --force
+git push origin --force --all
+```
+
+Then revoke old tokens in Google Cloud Console and re-authenticate.
 
 ---
 
-## 📋 Example Workflow
+## 📝 License
 
-```bash
-# 1. Authenticate
-go run cmd/auth/main.go user1@gmail.com
-go run cmd/auth/main.go user2@gmail.com
+Educational purposes only. Use responsibly and comply with YouTube's Terms of Service.
 
-# 2. Edit conversation.json (add your comments)
-
-# 3. Post to video
-go run cmd/poster/main.go dQw4w9WgXcQ
-
-# Output:
-# 🎬 Video ID: dQw4w9WgXcQ
-# ✅ user1@gmail.com (Channel: John's Channel)
-#    Username: @johnschannel
-# [1/3] 💬 user1@gmail.com (c1)
-#      "Amazing video!"
-#      ✅ Posted as top-level
-# [2/3]   ↳ 💬 user2@gmail.com (r1)
-#        [Mentioning: @johnschannel]
-#        "I agree!"
-#        ✅ Posted as reply
-```
-
-###########################################################################
-###########################################################################
-###########################################################################
-###########################################################################
-
-## 🤖 Telegram Bot Usage
-
-### Setup
-
-1. **Create Telegram Bot:**
-   - Talk to [@BotFather](https://t.me/BotFather) on Telegram
-   - Send `/newbot` and follow instructions
-   - Save your bot token
-
-2. **Set Environment Variable:**
-```bash
-   export TELEGRAM_BOT_TOKEN="your_bot_token_here"
+---

@@ -10,9 +10,13 @@ chatgpt_prompt.txt
 
 # Credentials & secrets
 credentials.json
-
+config.json
 # OAuth tokens
 tokens/
 token_*.json
 
 bot_conversations/
+
+test.json
+
+*mp4

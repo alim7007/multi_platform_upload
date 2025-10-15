@@ -8,33 +8,23 @@ import (
 
 // Config represents the application configuration
 type Config struct {
-	YouTube   YouTubeConfig   `json:"youtube"`
-	TikTok    TikTokConfig    `json:"tiktok"`
-	Instagram InstagramConfig `json:"instagram"`
-	Watcher   WatcherConfig   `json:"watcher"`
+	YouTube YouTubeConfig `json:"youtube"`
+	TikTok  TikTokConfig  `json:"tiktok"`
+	Watcher WatcherConfig `json:"watcher"`
 }
 
 // YouTubeConfig holds YouTube-specific configuration
 type YouTubeConfig struct {
-	CredentialsFile              string           `json:"credentials_file"`
-	TokensDirectory              string           `json:"tokens_directory"`
-	Accounts                     []AccountConfig  `json:"accounts"`
-	DelayBetweenCommentsSeconds  int              `json:"delay_between_comments_seconds"`
-	ConversationFile             string           `json:"conversation_file"`
+	CredentialsFile             string          `json:"credentials_file"`
+	TokensDirectory             string          `json:"tokens_directory"`
+	Accounts                    []AccountConfig `json:"accounts"`
+	DelayBetweenCommentsSeconds int             `json:"delay_between_comments_seconds"`
+	ConversationFile            string          `json:"conversation_file"` 
 }
 
 // TikTokConfig holds TikTok-specific configuration
 type TikTokConfig struct {
-	ClientKey    string   `json:"client_key"`
-	ClientSecret string   `json:"client_secret"`
-	RedirectURL  string   `json:"redirect_url"`
-	Scopes       []string `json:"scopes"`
-}
-
-// InstagramConfig holds Instagram-specific configuration
-type InstagramConfig struct {
-	AccessToken              string `json:"access_token"`
-	InstagramBusinessAccountID string `json:"instagram_business_account_id"`
+	Username string `json:"username"` // TikTok username (e.g., "isaac_movieton")
 }
 
 // WatcherConfig holds folder watcher configuration
@@ -80,7 +70,10 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("youtube.accounts cannot be empty")
 	}
 
-	// TikTok validation is optional (only if using TikTok features)
-	
+	// Validate Watcher config
+	if c.Watcher.DeleteAfterUpload && c.Watcher.MoveToCompleted {
+		return fmt.Errorf("cannot enable both delete_after_upload and move_to_completed")
+	}
+
 	return nil
 }

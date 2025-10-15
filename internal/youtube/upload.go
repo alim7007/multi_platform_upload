@@ -14,7 +14,7 @@ type VideoMetadata struct {
 	Tags               []string
 	CategoryID         string // Default: "22" (People & Blogs)
 	Privacy            string // "public", "private", "unlisted"
-	MadeForKids        bool   // Set true if video is for kids
+	MadeForKids        *bool   // Set true if video is for kids
 }
 
 // UploadVideo uploads a video to YouTube
@@ -34,6 +34,12 @@ func (c *Client) UploadVideo(videoPath string, metadata VideoMetadata) (string, 
 		metadata.Privacy = "private"
 	}
 
+	// Default MadeForKids to false if not specified
+	madeForKids := false
+	if metadata.MadeForKids != nil {
+		madeForKids = *metadata.MadeForKids
+	}
+
 	// Create video object
 	video := &youtube.Video{
 		Snippet: &youtube.VideoSnippet{
@@ -43,7 +49,7 @@ func (c *Client) UploadVideo(videoPath string, metadata VideoMetadata) (string, 
 		},
 		Status: &youtube.VideoStatus{
 			PrivacyStatus:           metadata.Privacy,
-			SelfDeclaredMadeForKids: metadata.MadeForKids, // Use from config
+			SelfDeclaredMadeForKids: madeForKids,
 		},
 	}
 

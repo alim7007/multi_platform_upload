@@ -5,12 +5,12 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/alim7007/youtube_project/internal/config"
-	"github.com/alim7007/youtube_project/internal/tiktok"
 	"github.com/alim7007/youtube_project/internal/youtube"
 )
 
@@ -41,12 +41,6 @@ func validateSetup(cfg *config.Config) error {
 	// Check at least one YouTube account
 	if len(cfg.YouTube.Accounts) == 0 {
 		return fmt.Errorf("no YouTube accounts configured")
-	}
-
-	// Check TikTok token
-	tiktokToken := "tokens/tiktok/token_sandbox.json"
-	if _, err := os.Stat(tiktokToken); err != nil {
-		return fmt.Errorf("TikTok token not found. Run: go run cmd/auth/tiktok/main.go sandbox")
 	}
 
 	return nil
@@ -81,7 +75,28 @@ func main() {
 	fmt.Printf("⏱️  Check interval: %v\n", checkInterval)
 	fmt.Println(strings.Repeat("=", 70))
 
-	// Watch loop
+	// Watch loop with memory-safe tracking
+	type ProcessedFile struct {
+		Timestamp time.Time
+		Success   bool
+	}
+	processedFiles := make(map[string]ProcessedFile)
+	
+	// Cleanup goroutine - removes old entries every hour
+	go func() {
+		ticker := time.NewTicker(1 * time.Hour)
+		defer ticker.Stop()
+		for range ticker.C {
+			cutoff := time.Now().Add(-24 * time.Hour)
+			for key, pf := range processedFiles {
+				if pf.Timestamp.Before(cutoff) {
+					delete(processedFiles, key)
+					fmt.Printf("🧹 Cleaned up old entry: %s\n", key)
+				}
+			}
+		}
+	}()
+	
 	for {
 		files, err := os.ReadDir(uploadsDir)
 		if err != nil {
@@ -89,6 +104,8 @@ func main() {
 			time.Sleep(checkInterval)
 			continue
 		}
+
+		foundNew := false
 
 		for _, file := range files {
 			if file.IsDir() {
@@ -101,13 +118,46 @@ func main() {
 			// Look for video + JSON pair
 			if ext == ".json" {
 				videoBase := strings.TrimSuffix(filename, ".json")
+
+				// Skip if already processed recently
+				if pf, exists := processedFiles[videoBase]; exists {
+					// If successful, skip forever
+					// If failed, retry after 1 hour
+					if pf.Success || time.Since(pf.Timestamp) < 1*time.Hour {
+						continue
+					}
+				}
+				
 				videoFile := findVideoFile(uploadsDir, videoBase)
 
 				if videoFile != "" {
 					fmt.Printf("\n📹 Found video pair: %s\n", videoBase)
-					processVideo(uploadsDir, completedDir, videoFile, filename, cfg)
+					
+					// Validate file size (max 2GB)
+					videoPath := filepath.Join(uploadsDir, videoFile)
+					info, err := os.Stat(videoPath)
+					if err == nil && info.Size() > 2*1024*1024*1024 {
+						fmt.Printf("⚠️  Skipping %s: file too large (%.1f GB)\n", 
+							videoFile, float64(info.Size())/(1024*1024*1024))
+						processedFiles[videoBase] = ProcessedFile{
+							Timestamp: time.Now(),
+							Success:   false,
+						}
+						continue
+					}
+					
+					success := processVideo(uploadsDir, completedDir, videoFile, filename, cfg)
+					processedFiles[videoBase] = ProcessedFile{
+						Timestamp: time.Now(),
+						Success:   success,
+					}
+					foundNew = true
 				}
 			}
+		}
+
+		if !foundNew {
+			fmt.Printf("\r⏳ Watching... (checked at %s)", time.Now().Format("15:04:05"))
 		}
 
 		time.Sleep(checkInterval)
@@ -125,7 +175,7 @@ func findVideoFile(dir, base string) string {
 	return ""
 }
 
-func processVideo(uploadsDir, completedDir, videoFile, configFile string, globalCfg *config.Config) {
+func processVideo(uploadsDir, completedDir, videoFile, configFile string, globalCfg *config.Config) bool {
 	videoPath := filepath.Join(uploadsDir, videoFile)
 	configPath := filepath.Join(uploadsDir, configFile)
 
@@ -133,13 +183,13 @@ func processVideo(uploadsDir, completedDir, videoFile, configFile string, global
 	configData, err := os.ReadFile(configPath)
 	if err != nil {
 		log.Printf("❌ Failed to read config %s: %v", configFile, err)
-		return
+		return false // ✅ FIXED: return false on error
 	}
 
 	var videoCfg VideoConfig
 	if err := json.Unmarshal(configData, &videoCfg); err != nil {
 		log.Printf("❌ Failed to parse config %s: %v", configFile, err)
-		return
+		return false // ✅ FIXED: return false on error
 	}
 
 	fmt.Printf("\n📝 Title: %s\n", videoCfg.Title)
@@ -176,16 +226,40 @@ func processVideo(uploadsDir, completedDir, videoFile, configFile string, global
 		}
 	}
 
+	// Check if any platform succeeded
+	anySuccess := false
+	for _, result := range results {
+		if !strings.HasPrefix(result, "FAILED:") {
+			anySuccess = true
+			break
+		}
+	}
+
 	// Save results
 	saveResults(completedDir, videoFile, results)
 
-	// Move files to completed
-	if globalCfg.Watcher.MoveToCompleted {
+	// Handle completed files based on config
+	if globalCfg.Watcher.DeleteAfterUpload {
+		if err := os.Remove(videoPath); err != nil {
+			log.Printf("⚠️  Failed to delete %s: %v", videoFile, err)
+		} else {
+			fmt.Printf("🗑️  Deleted: %s\n", videoFile)
+		}
+		
+		if err := os.Remove(configPath); err != nil {
+			log.Printf("⚠️  Failed to delete %s: %v", configFile, err)
+		} else {
+			fmt.Printf("🗑️  Deleted: %s\n", configFile)
+		}
+	} else if globalCfg.Watcher.MoveToCompleted {
 		moveToCompleted(uploadsDir, completedDir, videoFile)
 		moveToCompleted(uploadsDir, completedDir, configFile)
+		fmt.Printf("📁 Moved to: %s\n", completedDir)
 	}
 
 	fmt.Println(strings.Repeat("=", 70))
+	
+	return anySuccess // ✅ FIXED: return at the end
 }
 
 func uploadToYouTube(videoPath string, videoCfg VideoConfig, globalCfg *config.Config) (string, error) {
@@ -213,12 +287,14 @@ func uploadToYouTube(videoPath string, videoCfg VideoConfig, globalCfg *config.C
 	}
 
 	// Prepare metadata
+	madeForKids := false
 	metadata := youtube.VideoMetadata{
 		Title:       videoCfg.Title,
 		Description: videoCfg.Description,
 		Tags:        videoCfg.Tags,
 		CategoryID:  videoCfg.YouTube.CategoryID,
 		Privacy:     videoCfg.YouTube.Privacy,
+		MadeForKids: &madeForKids, // Explicitly set to false
 	}
 
 	// Upload
@@ -226,26 +302,56 @@ func uploadToYouTube(videoPath string, videoCfg VideoConfig, globalCfg *config.C
 }
 
 func uploadToTikTok(videoPath string, videoCfg VideoConfig, globalCfg *config.Config) (string, error) {
-	// Use sandbox token
-	tokenPath := "tokens/tiktok/token_sandbox.json"
+	fmt.Println("   Using TikTok Auto Uploader...")
 	
-	client, err := tiktok.NewClient(tokenPath)
+	// Get absolute paths
+	absVideoPath, err := filepath.Abs(videoPath)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("failed to get absolute video path: %w", err)
 	}
-
-	// Prepare metadata
-	metadata := tiktok.VideoMetadata{
-		Title:          videoCfg.Title,
-		Description:    videoCfg.Description,
-		PrivacyLevel:   videoCfg.TikTok.Privacy,
-		DisableComment: videoCfg.TikTok.DisableComment,
-		DisableDuet:    videoCfg.TikTok.DisableDuet,
-		DisableStitch:  videoCfg.TikTok.DisableStitch,
+	
+	// Get absolute path to TikTok uploader directory
+	uploaderDir, err := filepath.Abs("TiktokAutoUploader")
+	if err != nil {
+		return "", fmt.Errorf("failed to get uploader directory: %w", err)
 	}
-
-	// Upload
-	return client.UploadVideo(videoPath, metadata)
+	
+	// Use exact Python path that worked before
+	pythonExe := filepath.Join(uploaderDir, "venv/bin/python3.12")
+	
+	// Check if Python executable exists
+	if _, err := os.Stat(pythonExe); err != nil {
+		return "", fmt.Errorf("TikTok uploader not found at %s\nMake sure TikTok uploader is set up correctly", pythonExe)
+	}
+	
+	// Combine title and description for TikTok caption
+	caption := videoCfg.Title
+	if videoCfg.Description != "" {
+		caption = videoCfg.Title + "\n\n" + videoCfg.Description
+	}
+	
+	// Build command (exactly as before, but with username from config)
+	cmd := exec.Command(
+		pythonExe,
+		"cli.py",
+		"upload",
+		"--user", globalCfg.TikTok.Username,
+		"-v", absVideoPath,
+		"-t", caption,
+	)
+	
+	// Set working directory
+	cmd.Dir = uploaderDir
+	
+	// Capture output
+	output, err := cmd.CombinedOutput()
+	fmt.Printf("   %s\n", string(output))
+	
+	if err != nil {
+		return "", fmt.Errorf("upload failed: %w", err)
+	}
+	
+	return "uploaded", nil
 }
 
 func saveResults(completedDir, videoFile string, results map[string]string) {

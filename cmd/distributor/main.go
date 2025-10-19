@@ -1,35 +1,231 @@
 package main
 
 import (
-	"encoding/json"
+	"context"
+	"flag"
 	"fmt"
-	"log"
 	"os"
-	"os/exec"
-	"path/filepath"
+	"os/signal"
 	"strings"
-	"time"
+	"syscall"
 
-	"github.com/alim7007/youtube_project/internal/config"
-	"github.com/alim7007/youtube_project/internal/youtube"
+	"github.com/alim7007/youtube_project/internal/repository/config"
+	"github.com/alim7007/youtube_project/internal/service/distributor"
+	"github.com/alim7007/youtube_project/internal/service/youtube"
+	"github.com/alim7007/youtube_project/pkg/domain"
+	"github.com/alim7007/youtube_project/pkg/logger"
 )
 
-type VideoConfig struct {
-	Title       string   `json:"title"`
-	Description string   `json:"description"`
-	Tags        []string `json:"tags"`
-	Platforms   []string `json:"platforms"` // ["youtube", "tiktok"]
-	YouTube     struct {
-		Privacy    string `json:"privacy"`     // "public", "private", "unlisted"
-		Account    string `json:"account"`     // Email of YouTube account
-		CategoryID string `json:"category_id"` // YouTube category
-	} `json:"youtube"`
-	TikTok struct {
-		Privacy       string `json:"privacy"`        // "PUBLIC_TO_EVERYONE", "SELF_ONLY"
-		DisableComment bool   `json:"disable_comment"`
-		DisableDuet    bool   `json:"disable_duet"`
-		DisableStitch  bool   `json:"disable_stitch"`
-	} `json:"tiktok"`
+const (
+	appName    = "Multi-Platform Video Distributor"
+	appVersion = "2.0.0"
+)
+
+func main() {
+	// Define CLI flags
+	videoPath := flag.String("video", "", "Path to video file (for direct upload mode)")
+	title := flag.String("title", "", "Video title")
+	description := flag.String("description", "", "Video description")
+	tags := flag.String("tags", "", "Comma-separated tags")
+	privacy := flag.String("privacy", "public", "Privacy setting (public/private/unlisted)")
+	account := flag.String("account", "", "Account email to use")
+	platforms := flag.String("platforms", "youtube", "Comma-separated platforms (youtube,tiktok)")
+	
+	flag.Parse()
+	
+	// Display banner
+	displayBanner()
+
+	// Setup logger
+	log := logger.New()
+	
+	// Check if running in direct upload mode
+	if *videoPath != "" {
+		log.Info("Running in direct upload mode")
+		runDirectUpload(*videoPath, *title, *description, *tags, *privacy, *account, *platforms, log)
+		return
+	}
+	
+	// Otherwise run in watch mode
+	log.Info("Running in watch mode")
+	runWatchMode(log)
+}
+
+func runDirectUpload(videoPath, title, description, tags, privacy, account, platformsStr string, log logger.Logger) {
+	// Validate required fields
+	if title == "" {
+		log.Fatal("Title is required", "flag", "-title")
+	}
+	if description == "" {
+		log.Fatal("Description is required", "flag", "-description")
+	}
+	if account == "" {
+		log.Fatal("Account is required", "flag", "-account")
+	}
+	
+	// Load configuration
+	configPath := "config.json"
+	cfgRepo := config.NewFileRepository()
+	cfg, err := cfgRepo.Load(configPath)
+	if err != nil {
+		log.Fatal("Failed to load configuration", "error", err)
+	}
+
+	// Create YouTube service
+	ytService, err := youtube.NewService(cfg, log)
+	if err != nil {
+		log.Fatal("Failed to create YouTube service", "error", err)
+	}
+
+	// Create distributor service
+	distService, err := distributor.NewService(cfg, ytService, log)
+	if err != nil {
+		log.Fatal("Failed to create distributor service", "error", err)
+	}
+	
+	// Parse platforms
+	platformList := []domain.Platform{}
+	for _, p := range strings.Split(platformsStr, ",") {
+		p = strings.TrimSpace(strings.ToLower(p))
+		if p == "youtube" {
+			platformList = append(platformList, domain.PlatformYouTube)
+		} else if p == "tiktok" {
+			platformList = append(platformList, domain.PlatformTikTok)
+		}
+	}
+	
+	if len(platformList) == 0 {
+		log.Fatal("At least one valid platform required")
+	}
+	
+	// Parse tags
+	tagList := []string{}
+	if tags != "" {
+		for _, tag := range strings.Split(tags, ",") {
+			tagList = append(tagList, strings.TrimSpace(tag))
+		}
+	}
+	
+	// Create video
+	video := &domain.Video{
+		FilePath:    videoPath,
+		Title:       title,
+		Description: description,
+		Tags:        tagList,
+		Privacy:     domain.VideoPrivacy(privacy),
+		AccountID:   account,
+	}
+	
+	// Create job
+	job := &domain.DistributionJob{
+		Video:     video,
+		Platforms: platformList,
+		Status:    domain.StatusPending,
+	}
+	
+	// Upload
+	ctx := context.Background()
+	if err := distService.DistributeVideo(ctx, job); err != nil {
+		log.Fatal("Upload failed", "error", err)
+	}
+	
+	if job.HasFailures() {
+		log.Error("Upload completed with failures", "summary", job.Summary())
+		os.Exit(1)
+	} else {
+		log.Info("Upload completed successfully", "summary", job.Summary())
+	}
+}
+
+func runWatchMode(log logger.Logger) {
+	log.Info("Starting video distributor")
+
+	// Load configuration
+	configPath := "config.json"
+	cfgRepo := config.NewFileRepository()
+	cfg, err := cfgRepo.Load(configPath)
+	if err != nil {
+		log.Fatal("Failed to load configuration", "error", err)
+	}
+
+	if err := cfgRepo.Validate(cfg); err != nil {
+		log.Fatal("Configuration validation failed", "error", err)
+	}
+
+	log.Info("Configuration loaded successfully")
+
+	// Validate setup
+	if err := validateSetup(cfg); err != nil {
+		log.Fatal("Setup validation failed", "error", err)
+	}
+	log.Info("All credentials validated")
+
+	// Create YouTube service
+	ytService, err := youtube.NewService(cfg, log)
+	if err != nil {
+		log.Fatal("Failed to create YouTube service", "error", err)
+	}
+
+	// Create distributor service
+	distService, err := distributor.NewService(cfg, ytService, log)
+	if err != nil {
+		log.Fatal("Failed to create distributor service", "error", err)
+	}
+
+	// Display configuration
+	displayConfiguration(cfg)
+
+	// Setup graceful shutdown
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// Handle signals for graceful shutdown
+	sigChan := make(chan os.Signal, 1)
+	signal.Notify(sigChan, os.Interrupt, syscall.SIGTERM)
+
+	// Start distributor in a goroutine
+	errChan := make(chan error, 1)
+	go func() {
+		if err := distService.WatchFolder(ctx); err != nil && err != context.Canceled {
+			errChan <- err
+		}
+	}()
+
+	log.Info("Distributor is running. Press Ctrl+C to stop.")
+
+	// Wait for shutdown signal or error
+	select {
+	case <-sigChan:
+		log.Info("Shutdown signal received")
+		cancel()
+		if err := distService.Stop(ctx); err != nil {
+			log.Error("Error during shutdown", "error", err)
+		}
+		log.Info("Distributor stopped gracefully")
+
+	case err := <-errChan:
+		log.Fatal("Distributor error", "error", err)
+	}
+}
+
+func displayBanner() {
+	fmt.Println("═══════════════════════════════════════════════════════════════════")
+	fmt.Printf("  %s v%s\n", appName, appVersion)
+	fmt.Println("═══════════════════════════════════════════════════════════════════")
+	fmt.Println()
+}
+
+func displayConfiguration(cfg *config.Config) {
+	fmt.Println(strings.Repeat("─", 70))
+	fmt.Println("📂 Configuration:")
+	fmt.Printf("   • Watch folder: %s\n", cfg.Watcher.Folder)
+	fmt.Printf("   • Completed folder: %s\n", cfg.Watcher.CompletedFolder)
+	fmt.Printf("   • Check interval: %d seconds\n", cfg.Watcher.CheckIntervalSeconds)
+	fmt.Printf("   • Delete after upload: %v\n", cfg.Watcher.DeleteAfterUpload)
+	fmt.Printf("   • Move to completed: %v\n", cfg.Watcher.MoveToCompleted)
+	fmt.Printf("   • YouTube accounts: %d\n", len(cfg.YouTube.Accounts))
+	fmt.Println(strings.Repeat("─", 70))
+	fmt.Println()
 }
 
 func validateSetup(cfg *config.Config) error {
@@ -44,326 +240,4 @@ func validateSetup(cfg *config.Config) error {
 	}
 
 	return nil
-}
-
-func main() {
-	fmt.Println("🚀 Multi-Platform Video Distributor")
-	fmt.Println(strings.Repeat("=", 70))
-
-	// Load config
-	cfg, err := config.Load("config.json")
-	if err != nil {
-		log.Fatalf("❌ Failed to load config: %v", err)
-	}
-
-	// Validate setup
-	if err := validateSetup(cfg); err != nil {
-		log.Fatalf("❌ Setup validation failed: %v", err)
-	}
-	fmt.Println("✅ All credentials validated")
-
-	uploadsDir := cfg.Watcher.Folder
-	completedDir := cfg.Watcher.CompletedFolder
-	checkInterval := time.Duration(cfg.Watcher.CheckIntervalSeconds) * time.Second
-
-	// Create directories
-	os.MkdirAll(uploadsDir, 0755)
-	os.MkdirAll(completedDir, 0755)
-
-	fmt.Printf("\n📂 Watching: %s\n", uploadsDir)
-	fmt.Printf("✅ Completed: %s\n", completedDir)
-	fmt.Printf("⏱️  Check interval: %v\n", checkInterval)
-	fmt.Println(strings.Repeat("=", 70))
-
-	// Watch loop with memory-safe tracking
-	type ProcessedFile struct {
-		Timestamp time.Time
-		Success   bool
-	}
-	processedFiles := make(map[string]ProcessedFile)
-	
-	// Cleanup goroutine - removes old entries every hour
-	go func() {
-		ticker := time.NewTicker(1 * time.Hour)
-		defer ticker.Stop()
-		for range ticker.C {
-			cutoff := time.Now().Add(-24 * time.Hour)
-			for key, pf := range processedFiles {
-				if pf.Timestamp.Before(cutoff) {
-					delete(processedFiles, key)
-					fmt.Printf("🧹 Cleaned up old entry: %s\n", key)
-				}
-			}
-		}
-	}()
-	
-	for {
-		files, err := os.ReadDir(uploadsDir)
-		if err != nil {
-			log.Printf("⚠️  Error reading directory: %v", err)
-			time.Sleep(checkInterval)
-			continue
-		}
-
-		foundNew := false
-
-		for _, file := range files {
-			if file.IsDir() {
-				continue
-			}
-
-			filename := file.Name()
-			ext := strings.ToLower(filepath.Ext(filename))
-
-			// Look for video + JSON pair
-			if ext == ".json" {
-				videoBase := strings.TrimSuffix(filename, ".json")
-
-				// Skip if already processed recently
-				if pf, exists := processedFiles[videoBase]; exists {
-					// If successful, skip forever
-					// If failed, retry after 1 hour
-					if pf.Success || time.Since(pf.Timestamp) < 1*time.Hour {
-						continue
-					}
-				}
-				
-				videoFile := findVideoFile(uploadsDir, videoBase)
-
-				if videoFile != "" {
-					fmt.Printf("\n📹 Found video pair: %s\n", videoBase)
-					
-					// Validate file size (max 2GB)
-					videoPath := filepath.Join(uploadsDir, videoFile)
-					info, err := os.Stat(videoPath)
-					if err == nil && info.Size() > 2*1024*1024*1024 {
-						fmt.Printf("⚠️  Skipping %s: file too large (%.1f GB)\n", 
-							videoFile, float64(info.Size())/(1024*1024*1024))
-						processedFiles[videoBase] = ProcessedFile{
-							Timestamp: time.Now(),
-							Success:   false,
-						}
-						continue
-					}
-					
-					success := processVideo(uploadsDir, completedDir, videoFile, filename, cfg)
-					processedFiles[videoBase] = ProcessedFile{
-						Timestamp: time.Now(),
-						Success:   success,
-					}
-					foundNew = true
-				}
-			}
-		}
-
-		if !foundNew {
-			fmt.Printf("\r⏳ Watching... (checked at %s)", time.Now().Format("15:04:05"))
-		}
-
-		time.Sleep(checkInterval)
-	}
-}
-
-func findVideoFile(dir, base string) string {
-	videoExts := []string{".mp4", ".mov", ".avi", ".mkv", ".webm"}
-	for _, ext := range videoExts {
-		path := filepath.Join(dir, base+ext)
-		if _, err := os.Stat(path); err == nil {
-			return base + ext
-		}
-	}
-	return ""
-}
-
-func processVideo(uploadsDir, completedDir, videoFile, configFile string, globalCfg *config.Config) bool {
-	videoPath := filepath.Join(uploadsDir, videoFile)
-	configPath := filepath.Join(uploadsDir, configFile)
-
-	// Load video config
-	configData, err := os.ReadFile(configPath)
-	if err != nil {
-		log.Printf("❌ Failed to read config %s: %v", configFile, err)
-		return false // ✅ FIXED: return false on error
-	}
-
-	var videoCfg VideoConfig
-	if err := json.Unmarshal(configData, &videoCfg); err != nil {
-		log.Printf("❌ Failed to parse config %s: %v", configFile, err)
-		return false // ✅ FIXED: return false on error
-	}
-
-	fmt.Printf("\n📝 Title: %s\n", videoCfg.Title)
-	fmt.Printf("🎯 Platforms: %v\n", videoCfg.Platforms)
-	fmt.Println(strings.Repeat("-", 70))
-
-	results := make(map[string]string)
-
-	// Upload to each platform
-	for _, platform := range videoCfg.Platforms {
-		switch strings.ToLower(platform) {
-		case "youtube":
-			fmt.Println("\n📺 Uploading to YouTube...")
-			videoID, err := uploadToYouTube(videoPath, videoCfg, globalCfg)
-			if err != nil {
-				log.Printf("❌ YouTube upload failed: %v", err)
-				results["youtube"] = "FAILED: " + err.Error()
-			} else {
-				url := youtube.GetVideoURL(videoID)
-				fmt.Printf("✅ YouTube: %s\n", url)
-				results["youtube"] = url
-			}
-
-		case "tiktok":
-			fmt.Println("\n🎵 Uploading to TikTok...")
-			publishID, err := uploadToTikTok(videoPath, videoCfg, globalCfg)
-			if err != nil {
-				log.Printf("❌ TikTok upload failed: %v", err)
-				results["tiktok"] = "FAILED: " + err.Error()
-			} else {
-				fmt.Printf("✅ TikTok: Publish ID %s\n", publishID)
-				results["tiktok"] = publishID
-			}
-		}
-	}
-
-	// Check if any platform succeeded
-	anySuccess := false
-	for _, result := range results {
-		if !strings.HasPrefix(result, "FAILED:") {
-			anySuccess = true
-			break
-		}
-	}
-
-	// Save results
-	saveResults(completedDir, videoFile, results)
-
-	// Handle completed files based on config
-	if globalCfg.Watcher.DeleteAfterUpload {
-		if err := os.Remove(videoPath); err != nil {
-			log.Printf("⚠️  Failed to delete %s: %v", videoFile, err)
-		} else {
-			fmt.Printf("🗑️  Deleted: %s\n", videoFile)
-		}
-		
-		if err := os.Remove(configPath); err != nil {
-			log.Printf("⚠️  Failed to delete %s: %v", configFile, err)
-		} else {
-			fmt.Printf("🗑️  Deleted: %s\n", configFile)
-		}
-	} else if globalCfg.Watcher.MoveToCompleted {
-		moveToCompleted(uploadsDir, completedDir, videoFile)
-		moveToCompleted(uploadsDir, completedDir, configFile)
-		fmt.Printf("📁 Moved to: %s\n", completedDir)
-	}
-
-	fmt.Println(strings.Repeat("=", 70))
-	
-	return anySuccess // ✅ FIXED: return at the end
-}
-
-func uploadToYouTube(videoPath string, videoCfg VideoConfig, globalCfg *config.Config) (string, error) {
-	// Find account
-	var accountEmail string
-	var tokenFile string
-	for _, acc := range globalCfg.YouTube.Accounts {
-		if videoCfg.YouTube.Account == "" || acc.Email == videoCfg.YouTube.Account {
-			accountEmail = acc.Email
-			tokenFile = filepath.Join(globalCfg.YouTube.TokensDirectory, acc.TokenFile)
-			break
-		}
-	}
-
-	if tokenFile == "" {
-		return "", fmt.Errorf("no YouTube account configured")
-	}
-
-	fmt.Printf("   Account: %s\n", accountEmail)
-
-	// Create client
-	client, err := youtube.NewClient(globalCfg.YouTube.CredentialsFile, tokenFile, accountEmail)
-	if err != nil {
-		return "", err
-	}
-
-	// Prepare metadata
-	madeForKids := false
-	metadata := youtube.VideoMetadata{
-		Title:       videoCfg.Title,
-		Description: videoCfg.Description,
-		Tags:        videoCfg.Tags,
-		CategoryID:  videoCfg.YouTube.CategoryID,
-		Privacy:     videoCfg.YouTube.Privacy,
-		MadeForKids: &madeForKids, // Explicitly set to false
-	}
-
-	// Upload
-	return client.UploadVideo(videoPath, metadata)
-}
-
-func uploadToTikTok(videoPath string, videoCfg VideoConfig, globalCfg *config.Config) (string, error) {
-	fmt.Println("   Using TikTok Auto Uploader...")
-	
-	// Get absolute paths
-	absVideoPath, err := filepath.Abs(videoPath)
-	if err != nil {
-		return "", fmt.Errorf("failed to get absolute video path: %w", err)
-	}
-	
-	// Get absolute path to TikTok uploader directory
-	uploaderDir, err := filepath.Abs("TiktokAutoUploader")
-	if err != nil {
-		return "", fmt.Errorf("failed to get uploader directory: %w", err)
-	}
-	
-	// Use exact Python path that worked before
-	pythonExe := filepath.Join(uploaderDir, "venv/bin/python3.12")
-	
-	// Check if Python executable exists
-	if _, err := os.Stat(pythonExe); err != nil {
-		return "", fmt.Errorf("TikTok uploader not found at %s\nMake sure TikTok uploader is set up correctly", pythonExe)
-	}
-	
-	// Combine title and description for TikTok caption
-	caption := videoCfg.Title
-	if videoCfg.Description != "" {
-		caption = videoCfg.Title + "\n\n" + videoCfg.Description
-	}
-	
-	// Build command (exactly as before, but with username from config)
-	cmd := exec.Command(
-		pythonExe,
-		"cli.py",
-		"upload",
-		"--user", globalCfg.TikTok.Username,
-		"-v", absVideoPath,
-		"-t", caption,
-	)
-	
-	// Set working directory
-	cmd.Dir = uploaderDir
-	
-	// Capture output
-	output, err := cmd.CombinedOutput()
-	fmt.Printf("   %s\n", string(output))
-	
-	if err != nil {
-		return "", fmt.Errorf("upload failed: %w", err)
-	}
-	
-	return "uploaded", nil
-}
-
-func saveResults(completedDir, videoFile string, results map[string]string) {
-	resultsFile := strings.TrimSuffix(videoFile, filepath.Ext(videoFile)) + "_results.json"
-	resultsPath := filepath.Join(completedDir, resultsFile)
-
-	data, _ := json.MarshalIndent(results, "", "  ")
-	os.WriteFile(resultsPath, data, 0644)
-}
-
-func moveToCompleted(uploadsDir, completedDir, filename string) {
-	src := filepath.Join(uploadsDir, filename)
-	dst := filepath.Join(completedDir, filename)
-	os.Rename(src, dst)
 }

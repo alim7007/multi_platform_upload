@@ -1,222 +1,164 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
-	"log"
 	"os"
-	"path/filepath"
 	"strings"
-	"time"
 
-	"github.com/alim7007/youtube_project/internal/config"
-	"github.com/alim7007/youtube_project/internal/conversation"
-	"github.com/alim7007/youtube_project/internal/youtube"
+	"github.com/alim7007/youtube_project/internal/repository/config"
+	"github.com/alim7007/youtube_project/internal/repository/conversation"
+	"github.com/alim7007/youtube_project/internal/service/youtube"
+	"github.com/alim7007/youtube_project/pkg/domain"
+	"github.com/alim7007/youtube_project/pkg/logger"
 )
 
+const (
+	appName    = "YouTube Comment Poster"
+	appVersion = "2.0.0"
+)
+
+type options struct {
+	configPath       string
+	conversationPath string
+	videoID          string
+	logLevel         string
+}
+
 func main() {
-	// Command line flags
-	conversationPath := flag.String("conversation", "conversation.json", "Path to conversation.json")
-	configPath := flag.String("config", "config.json", "Path to config.json")
-	flag.Parse()
+	// Parse command-line flags
+	opts := parseFlags()
 
-	// Get video ID from arguments
-	if len(flag.Args()) < 1 {
-		fmt.Println("❌ Usage: go run cmd/poster/main.go [options] <VIDEO_ID>")
-		fmt.Println("\nOptions:")
-		fmt.Println("  -conversation string")
-		fmt.Println("        Path to conversation.json (default \"conversation.json\")")
-		fmt.Println("  -config string")
-		fmt.Println("        Path to config.json (default \"config.json\")")
-		fmt.Println("\nExamples:")
-		fmt.Println("  go run cmd/poster/main.go dQw4w9WgXcQ")
-		fmt.Println("  go run cmd/poster/main.go -conversation bot_data/user_123.json dQw4w9WgXcQ")
-		os.Exit(1)
-	}
+	// Setup logger
+	log := setupLogger(opts.logLevel)
 
-	videoID := flag.Args()[0]
-	fmt.Printf("🎬 Video ID: %s\n", videoID)
-	fmt.Println(strings.Repeat("─", 60))
+	// Display banner
+	displayBanner(log)
 
 	// Load configuration
-	cfg, err := config.Load(*configPath)
+	log.Info("Loading configuration", "path", opts.configPath)
+	cfgRepo := config.NewFileRepository()
+	cfg, err := cfgRepo.Load(opts.configPath)
 	if err != nil {
-		log.Fatalf("❌ Failed to load config: %v", err)
+		log.Fatal("Failed to load configuration", "error", err)
 	}
 
-	if err := cfg.Validate(); err != nil {
-		log.Fatalf("❌ Invalid config: %v", err)
+	if err := cfgRepo.Validate(cfg); err != nil {
+		log.Fatal("Configuration validation failed", "error", err)
 	}
+	log.Info("Configuration loaded successfully")
 
-	// Load conversation (from specified path)
-	conv, err := conversation.Load(*conversationPath)
+	// Load conversation
+	log.Info("Loading conversation", "path", opts.conversationPath)
+	convRepo := conversation.NewFileRepository()
+	conv, err := convRepo.Load(opts.conversationPath)
 	if err != nil {
-		log.Fatalf("❌ Failed to load conversation from %s: %v", *conversationPath, err)
+		log.Fatal("Failed to load conversation", "error", err)
 	}
-
-	if err := conv.Validate(); err != nil {
-		log.Fatalf("❌ Invalid conversation: %v", err)
-	}
+	log.Info("Conversation loaded successfully")
 
 	// Display statistics
-	stats := conv.GetStatistics()
-	fmt.Printf("\n📊 Comment Statistics:\n")
-	fmt.Printf("   • Total comments: %d\n", stats["total"])
-	fmt.Printf("   • Top-level: %d | Replies: %d\n", stats["top_level"], stats["replies"])
-	fmt.Printf("   • With @mentions: %d\n", stats["with_mentions"])
-	fmt.Printf("   • Delay: %d seconds\n", cfg.YouTube.DelayBetweenCommentsSeconds)
-	
-	fmt.Printf("\n👥 Comments per account:\n")
-	for _, account := range cfg.YouTube.Accounts {
-		count := stats[fmt.Sprintf("account_%s", account.Email)]
-		fmt.Printf("   • %s: %d comments\n", account.Email, count)
-	}
-	
-	fmt.Println("\n" + strings.Repeat("─", 60))
+	displayStatistics(log, conv, cfg)
 
-	// Create YouTube clients and get usernames
-	clients := make(map[string]*youtube.Client)
-	channelNames := make(map[string]string)
-	postedIDs := make(map[string]string)
-	
-	fmt.Println("\n🔐 Authenticating accounts...")
-	for _, account := range cfg.YouTube.Accounts {
-		tokenPath := filepath.Join(cfg.YouTube.TokensDirectory, account.TokenFile)
-		client, err := youtube.NewClient(cfg.YouTube.CredentialsFile, tokenPath, account.Email)
-		if err != nil {
-			log.Fatalf("❌ Failed to create client for %s: %v", account.Email, err)
-		}
-		
-		channel, err := client.GetChannelInfo()
-		if err != nil {
-			log.Printf("⚠️  Warning: Could not verify %s: %v", account.Email, err)
-		} else {
-			fmt.Printf("   ✅ %s (Channel: %s)\n", account.Email, channel.Snippet.Title)
-			
-			channelName, err := client.GetChannelName()
-			if err == nil && channelName != "" {
-				channelNames[account.Email] = channelName
-				fmt.Printf("      Username: %s\n", channelName)
-			} else {
-				channelNames[account.Email] = "@" + channel.Snippet.Title
-				fmt.Printf("      Username: %s (using title)\n", channelNames[account.Email])
-			}
-		}
-		
-		clients[account.Email] = client
+	// Create YouTube service
+	log.Info("Initializing YouTube service")
+	svc, err := youtube.NewService(cfg, log)
+	if err != nil {
+		log.Fatal("Failed to create YouTube service", "error", err)
 	}
 
-	fmt.Println("\n" + strings.Repeat("─", 60))
-	fmt.Println("\n🚀 Starting to post comments...")
+	// Verify all accounts
+	log.Info("Verifying accounts")
+	ctx := context.Background()
+	for _, acc := range cfg.YouTube.Accounts {
+		if err := svc.VerifyAccount(ctx, acc.Email); err != nil {
+			log.Fatal("Account verification failed", "account", acc.Email, "error", err)
+		}
+		log.Info("Account verified", "account", acc.Email)
+	}
+
+	// Post conversation
+	log.Info("Starting conversation posting", "video_id", opts.videoID)
+	fmt.Println(strings.Repeat("─", 70))
+	
+	if err := svc.PostConversation(ctx, opts.videoID, conv); err != nil {
+		log.Fatal("Failed to post conversation", "error", err)
+	}
+
+	log.Info("✅ All comments posted successfully!")
+	log.Info("🎬 Video: https://youtube.com/watch?v=%s", opts.videoID)
+}
+
+func parseFlags() *options {
+	opts := &options{}
+
+	flag.StringVar(&opts.configPath, "config", "config.json", "Path to config.json")
+	flag.StringVar(&opts.conversationPath, "conversation", "conversation.json", "Path to conversation.json")
+	flag.StringVar(&opts.logLevel, "log-level", "info", "Log level (debug, info, warn, error)")
+
+	flag.Usage = func() {
+		fmt.Fprintf(os.Stderr, "%s v%s\n\n", appName, appVersion)
+		fmt.Fprintf(os.Stderr, "Usage: %s [options] <VIDEO_ID>\n\n", os.Args[0])
+		fmt.Fprintf(os.Stderr, "Options:\n")
+		flag.PrintDefaults()
+		fmt.Fprintf(os.Stderr, "\nExamples:\n")
+		fmt.Fprintf(os.Stderr, "  %s dQw4w9WgXcQ\n", os.Args[0])
+		fmt.Fprintf(os.Stderr, "  %s -conversation custom.json dQw4w9WgXcQ\n", os.Args[0])
+		fmt.Fprintf(os.Stderr, "  %s -log-level debug dQw4w9WgXcQ\n", os.Args[0])
+	}
+
+	flag.Parse()
+
+	// Get video ID
+	if len(flag.Args()) < 1 {
+		flag.Usage()
+		os.Exit(1)
+	}
+	opts.videoID = flag.Args()[0]
+
+	return opts
+}
+
+func setupLogger(level string) logger.Logger {
+	var logLevel logger.Level
+	switch strings.ToLower(level) {
+	case "debug":
+		logLevel = logger.LevelDebug
+	case "info":
+		logLevel = logger.LevelInfo
+	case "warn":
+		logLevel = logger.LevelWarn
+	case "error":
+		logLevel = logger.LevelError
+	default:
+		logLevel = logger.LevelInfo
+	}
+	return logger.NewWithLevel(logLevel)
+}
+
+func displayBanner(log logger.Logger) {
+	fmt.Println(strings.Repeat("═", 70))
+	fmt.Printf("  %s v%s\n", appName, appVersion)
+	fmt.Println(strings.Repeat("═", 70))
 	fmt.Println()
+}
 
-	// Post comments in order
-	postOrder := conv.GetPostOrder()
-	totalComments := len(postOrder)
-	successCount := 0
-	failureCount := 0
+func displayStatistics(log logger.Logger, conv *domain.Conversation, cfg *config.Config) {
+	stats := conv.GetStatistics()
 
-	for i, comment := range postOrder {
-		client, exists := clients[comment.Account]
-		if !exists {
-			log.Printf("⚠️  [%d/%d] Skipping %s: account not configured", 
-				i+1, totalComments, comment.ID)
-			failureCount++
-			continue
-		}
+	fmt.Println(strings.Repeat("─", 70))
+	fmt.Println("📊 Comment Statistics:")
+	fmt.Printf("   • Total comments: %d\n", stats.Total)
+	fmt.Printf("   • Top-level: %d | Replies: %d\n", stats.TopLevel, stats.Replies)
+	fmt.Printf("   • With @mentions: %d\n", stats.WithMentions)
+	fmt.Printf("   • Unique accounts: %d\n", stats.UniqueAccounts)
+	fmt.Printf("   • Delay between comments: %d seconds\n", cfg.YouTube.DelayBetweenCommentsSeconds)
 
-		// Visual indent for replies
-		indent := ""
-		arrow := ""
-		if comment.Parent != nil {
-			indent = "  "
-			arrow = "↳ "
-		}
-
-		fmt.Printf("[%d/%d] %s%s💬 %s (%s)\n", 
-			i+1, totalComments, indent, arrow, comment.Account, comment.ID)
-		
-		// Prepare text with mention
-		textToPost := comment.Text
-		if comment.Mention != nil && *comment.Mention != "" {
-			mentionName := channelNames[*comment.Mention]
-			if mentionName == "" {
-				parts := strings.Split(*comment.Mention, "@")
-				mentionName = "@" + parts[0]
-			}
-			
-			if !strings.Contains(textToPost, "@") {
-				textToPost = mentionName + " " + textToPost
-			}
-			
-			fmt.Printf("%s     [Mentioning: %s]\n", indent, mentionName)
-		}
-		
-		displayText := textToPost
-		if len(displayText) > 100 {
-			displayText = displayText[:97] + "..."
-		}
-		fmt.Printf("%s     \"%s\"\n", indent, displayText)
-
-		var commentID string
-		var err error
-
-		if comment.Parent == nil {
-			// Post top-level
-			commentID, err = client.PostTopLevelComment(videoID, textToPost)
-			if err != nil {
-				fmt.Printf("%s     ❌ Failed: %v\n\n", indent, err)
-				failureCount++
-				continue
-			}
-			fmt.Printf("%s     ✅ Posted as top-level (ID: %s)\n", indent, commentID[:8]+"...")
-		} else {
-			// Post reply
-			parentID, exists := postedIDs[*comment.Parent]
-			if !exists {
-				fmt.Printf("%s     ❌ Failed: parent '%s' was not posted\n\n", indent, *comment.Parent)
-				failureCount++
-				continue
-			}
-
-			commentID, err = client.PostReply(parentID, textToPost)
-			if err != nil {
-				fmt.Printf("%s     ❌ Failed: %v\n\n", indent, err)
-				failureCount++
-				continue
-			}
-			fmt.Printf("%s     ✅ Posted as reply to %s (ID: %s)\n", 
-				indent, *comment.Parent, commentID[:8]+"...")
-		}
-
-		postedIDs[comment.ID] = commentID
-		successCount++
-
-		// Delay
-		if i < totalComments-1 && cfg.YouTube.DelayBetweenCommentsSeconds > 0 {
-			fmt.Printf("\n%s⏳ Waiting %d seconds...\n\n", indent, cfg.YouTube.DelayBetweenCommentsSeconds)
-			time.Sleep(time.Duration(cfg.YouTube.DelayBetweenCommentsSeconds) * time.Second)
-		} else {
-			fmt.Println()
-		}
+	fmt.Println("\n👥 Comments per account:")
+	for account, count := range stats.AccountCounts {
+		fmt.Printf("   • %s: %d comments\n", account, count)
 	}
-
-	// Summary
-	fmt.Println(strings.Repeat("─", 60))
-	fmt.Printf("\n📈 Summary:\n")
-	fmt.Printf("   • Total: %d\n", totalComments)
-	fmt.Printf("   • Success: %d ✅\n", successCount)
-	if failureCount > 0 {
-		fmt.Printf("   • Failed: %d ❌\n", failureCount)
-	}
-	
-	if successCount == totalComments {
-		fmt.Println("\n🎉 All comments posted!")
-	} else if successCount > 0 {
-		fmt.Printf("\n⚠️  Partial: %d/%d posted\n", successCount, totalComments)
-	} else {
-		fmt.Println("\n❌ No comments posted")
-	}
-	
-	fmt.Printf("\n🔗 View: https://www.youtube.com/watch?v=%s\n", videoID)
+	fmt.Println(strings.Repeat("─", 70))
+	fmt.Println()
 }

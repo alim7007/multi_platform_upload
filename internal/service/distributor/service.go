@@ -1,9 +1,13 @@
 package distributor
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"mime/multipart"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -130,13 +134,19 @@ func (s *Service) DistributeVideo(ctx context.Context, job *domain.DistributionJ
 	// Process each platform
 	for i, platform := range job.Platforms {
 		fmt.Printf("\n[%d/%d] Uploading to %s...\n", i+1, len(job.Platforms), platform)
+		
+		// Update progress file
+		s.updateProgressFile(job.Video.FilePath, platform, "processing")
+		
 		result := s.distributeToplatform(ctx, job.Video, platform)
 		job.Results[platform] = result
 		
 		if result.Success {
 			fmt.Printf("✅ %s upload successful! Video ID: %s\n", platform, result.VideoID)
+			s.updateProgressFile(job.Video.FilePath, platform, "completed:"+result.VideoID)
 		} else {
 			fmt.Printf("❌ %s upload failed: %v\n", platform, result.Error)
+			s.updateProgressFile(job.Video.FilePath, platform, "failed:"+fmt.Sprint(result.Error))
 		}
 	}
 
@@ -167,6 +177,11 @@ func (s *Service) processFolder(ctx context.Context) error {
 
 	for _, entry := range entries {
 		if entry.IsDir() {
+			// Process user subdirectories (e.g., user_8088600359)
+			subDirPath := filepath.Join(s.watchFolder, entry.Name())
+			if err := s.processUserFolder(ctx, subDirPath); err != nil {
+				s.logger.Error("Failed to process user folder", "folder", entry.Name(), "error", err)
+			}
 			continue
 		}
 
@@ -200,6 +215,58 @@ func (s *Service) processFolder(ctx context.Context) error {
 			}
 		} else {
 			s.processedFiles[filename] = ProcessedFile{
+				Timestamp: time.Now(),
+				Success:   true,
+			}
+		}
+	}
+
+	return nil
+}
+
+// processUserFolder processes videos in a user-specific subfolder.
+func (s *Service) processUserFolder(ctx context.Context, folderPath string) error {
+	entries, err := os.ReadDir(folderPath)
+	if err != nil {
+		return errors.Wrap(err, "read_dir_failed", "failed to read user folder")
+	}
+
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue // Skip nested directories
+		}
+
+		filename := entry.Name()
+		
+		// Skip metadata and progress files
+		if strings.HasSuffix(filename, ".json") {
+			continue
+		}
+
+		// Skip already processed files
+		fullPath := filepath.Join(folderPath, filename)
+		if _, processed := s.processedFiles[fullPath]; processed {
+			continue
+		}
+
+		// Check for video extensions
+		if !isVideoFile(filename) {
+			continue
+		}
+
+		// Process the video
+		videoPath := filepath.Join(folderPath, filename)
+		if err := s.processVideo(ctx, videoPath); err != nil {
+			s.logger.Error("Failed to process video",
+				"file", filename,
+				"error", err,
+			)
+			s.processedFiles[fullPath] = ProcessedFile{
+				Timestamp: time.Now(),
+				Success:   false,
+			}
+		} else {
+			s.processedFiles[fullPath] = ProcessedFile{
 				Timestamp: time.Now(),
 				Success:   true,
 			}
@@ -301,6 +368,23 @@ func (s *Service) distributeToplatform(ctx context.Context, video *domain.Video,
 			result.Success = true
 		}
 
+	case domain.PlatformInstagram:
+		// Upload to Instagram using instagrapi-rest
+		s.logger.Info("Uploading to Instagram", "file", video.FilePath)
+		
+		mediaID, err := s.uploadToInstagram(ctx, video)
+		if err != nil {
+			s.logger.Error("Instagram upload failed", "error", err, "details", fmt.Sprintf("%v", err))
+			fmt.Printf("❌ Instagram upload error: %v\n", err) // Print to stdout for visibility
+			result.Error = err
+			result.Success = false
+		} else {
+			s.logger.Info("Instagram upload successful", "media_id", mediaID)
+			fmt.Printf("✅ Instagram upload successful: %s\n", mediaID)
+			result.VideoID = mediaID
+			result.Success = true
+		}
+
 	default:
 		result.Error = fmt.Errorf("unsupported platform: %s", platform)
 		result.Success = false
@@ -350,6 +434,10 @@ func (s *Service) uploadToTikTok(ctx context.Context, video *domain.Video) (stri
 		"--user", tiktokUsername,
 		"-v", absVideoPath,
 		"-t", caption,
+		"--visibility", "0",  // 0 = public, 1 = private
+		"--comment", "1",     // Allow comments
+		"--duet", "0",        // Allow duet
+		"--stitch", "0",      // Allow stitch
 	)
 	
 	// Set working directory
@@ -366,6 +454,150 @@ func (s *Service) uploadToTikTok(ctx context.Context, video *domain.Video) (stri
 	return "uploaded", nil
 }
 
+// uploadToInstagram uploads a video to Instagram using instagrapi-rest API.
+func (s *Service) uploadToInstagram(ctx context.Context, video *domain.Video) (string, error) {
+	// Get Instagram config
+	apiURL := s.config.Instagram.APIBaseURL
+	if apiURL == "" {
+		apiURL = "http://localhost:8000"
+	}
+	
+	username := s.config.Instagram.Username
+	if username == "" {
+		return "", fmt.Errorf("instagram username not configured")
+	}
+	
+	// Read existing session (no auto-login)
+	sessionID, err := s.getInstagramSession(username)
+	if err != nil {
+		return "", fmt.Errorf("no Instagram session found. Run: go run cmd/auth/instagram/main.go %s", username)
+	}
+	
+	// Get absolute path
+	absVideoPath, err := filepath.Abs(video.FilePath)
+	if err != nil {
+		return "", fmt.Errorf("failed to get absolute video path: %w", err)
+	}
+	
+	// Combine title and description for caption
+	caption := video.Title
+	if video.Description != "" {
+		caption = video.Title + "\n\n" + video.Description
+	}
+	
+	// Upload video
+	mediaID, err := s.uploadVideoToInstagram(ctx, apiURL, sessionID, absVideoPath, caption)
+	if err != nil {
+		return "", fmt.Errorf("instagram upload failed: %w", err)
+	}
+	
+	return mediaID, nil
+}
+
+// getInstagramSession reads existing Instagram session (no auto-login).
+func (s *Service) getInstagramSession(username string) (string, error) {
+	sessionDir := s.config.Instagram.SessionDir
+	if sessionDir == "" {
+		sessionDir = "instagram_sessions"
+	}
+	
+	sessionFile := filepath.Join(sessionDir, fmt.Sprintf("session_%s.txt", username))
+	
+	data, err := os.ReadFile(sessionFile)
+	if err != nil {
+		return "", fmt.Errorf("session file not found: %s", sessionFile)
+	}
+	
+	sessionID := strings.TrimSpace(string(data))
+	if sessionID == "" {
+		return "", fmt.Errorf("session file is empty")
+	}
+	
+	s.logger.Debug("Using Instagram session", "username", username)
+	return sessionID, nil
+}
+
+// uploadVideoToInstagram uploads a video file to Instagram feed.
+func (s *Service) uploadVideoToInstagram(ctx context.Context, apiURL, sessionID, videoPath, caption string) (string, error) {
+	// Prepare multipart form
+	var buf bytes.Buffer
+	writer := multipart.NewWriter(&buf)
+	
+	// Add sessionid field
+	if err := writer.WriteField("sessionid", sessionID); err != nil {
+		return "", fmt.Errorf("failed to write sessionid field: %w", err)
+	}
+	
+	// Add caption field
+	if err := writer.WriteField("caption", caption); err != nil {
+		return "", fmt.Errorf("failed to write caption field: %w", err)
+	}
+	
+	// Add video file
+	file, err := os.Open(videoPath)
+	if err != nil {
+		return "", fmt.Errorf("failed to open video file: %w", err)
+	}
+	defer file.Close()
+	
+	part, err := writer.CreateFormFile("file", filepath.Base(videoPath))
+	if err != nil {
+		return "", fmt.Errorf("failed to create form file: %w", err)
+	}
+	
+	if _, err := io.Copy(part, file); err != nil {
+		return "", fmt.Errorf("failed to copy file content: %w", err)
+	}
+	
+	if err := writer.Close(); err != nil {
+		return "", fmt.Errorf("failed to close multipart writer: %w", err)
+	}
+	
+	// Upload to Instagram
+	uploadURL := fmt.Sprintf("%s/video/upload", apiURL)
+	
+	req, err := http.NewRequestWithContext(ctx, "POST", uploadURL, &buf)
+	if err != nil {
+		return "", fmt.Errorf("failed to create upload request: %w", err)
+	}
+	
+	req.Header.Set("Content-Type", writer.FormDataContentType())
+	req.Header.Set("accept", "application/json")
+	
+	client := &http.Client{Timeout: 300 * time.Second} // 5 minutes for video upload
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("upload request failed: %w", err)
+	}
+	defer resp.Body.Close()
+	
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return "", fmt.Errorf("failed to read upload response: %w", err)
+	}
+	
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("upload failed with status %d: %s", resp.StatusCode, string(body))
+	}
+	
+	// Parse response to get media ID
+	var uploadResp map[string]interface{}
+	if err := json.Unmarshal(body, &uploadResp); err != nil {
+		return "", fmt.Errorf("failed to parse upload response: %w", err)
+	}
+	
+	// Extract media ID from response
+	if mediaData, ok := uploadResp["media"].(map[string]interface{}); ok {
+		if mediaID, ok := mediaData["id"].(string); ok {
+			return mediaID, nil
+		}
+	}
+	
+	// If we can't extract media ID, return success message
+	s.logger.Debug("Instagram upload response", "body", string(body))
+	return "uploaded", nil
+}
+
 // handlePostUpload handles file cleanup after upload.
 func (s *Service) handlePostUpload(videoPath, metadataPath string, hasFailed bool) {
 	if hasFailed {
@@ -373,10 +605,16 @@ func (s *Service) handlePostUpload(videoPath, metadataPath string, hasFailed boo
 		return
 	}
 
+	// Save completion results to completed/ folder
+	s.saveCompletionResults(videoPath, metadataPath)
+
 	if s.deleteAfterUpload {
 		s.logger.Info("Deleting uploaded file", "path", videoPath)
 		os.Remove(videoPath)
 		os.Remove(metadataPath)
+		// Also remove progress file
+		progressPath := strings.TrimSuffix(videoPath, filepath.Ext(videoPath)) + "_progress.json"
+		os.Remove(progressPath)
 	} else if s.moveToCompleted {
 		s.logger.Info("Moving to completed folder", "path", videoPath)
 		filename := filepath.Base(videoPath)
@@ -389,6 +627,83 @@ func (s *Service) handlePostUpload(videoPath, metadataPath string, hasFailed boo
 			destMetaPath := filepath.Join(s.completedFolder, metaFilename)
 			os.Rename(metadataPath, destMetaPath)
 		}
+	}
+}
+
+// updateProgressFile updates the progress file for real-time tracking.
+func (s *Service) updateProgressFile(videoPath string, platform domain.Platform, status string) {
+	progressPath := strings.TrimSuffix(videoPath, filepath.Ext(videoPath)) + "_progress.json"
+	
+	// Read existing progress
+	var progress map[string]interface{}
+	if data, err := os.ReadFile(progressPath); err == nil {
+		json.Unmarshal(data, &progress)
+	} else {
+		progress = make(map[string]interface{})
+	}
+	
+	// Update platform status
+	if progress["platforms"] == nil {
+		progress["platforms"] = make(map[string]interface{})
+	}
+	platforms := progress["platforms"].(map[string]interface{})
+	platforms[string(platform)] = status
+	progress["updated_at"] = time.Now().Format(time.RFC3339)
+	
+	// Write back
+	data, _ := json.MarshalIndent(progress, "", "  ")
+	os.WriteFile(progressPath, data, 0644)
+}
+
+// saveCompletionResults saves upload results to completed/ folder.
+func (s *Service) saveCompletionResults(videoPath, metadataPath string) {
+	// Read progress file to get results
+	progressPath := strings.TrimSuffix(videoPath, filepath.Ext(videoPath)) + "_progress.json"
+	progressData, err := os.ReadFile(progressPath)
+	if err != nil {
+		s.logger.Warn("No progress file to save", "path", progressPath)
+		return
+	}
+	
+	// Read metadata
+	var metadata VideoMetadata
+	if metaData, err := os.ReadFile(metadataPath); err == nil {
+		json.Unmarshal(metaData, &metadata)
+	}
+	
+	// Create completion record
+	var progress map[string]interface{}
+	json.Unmarshal(progressData, &progress)
+	
+	completionRecord := map[string]interface{}{
+		"title":        metadata.Title,
+		"description":  metadata.Description,
+		"tags":         metadata.Tags,
+		"platforms":    progress["platforms"],
+		"completed_at": time.Now().Format(time.RFC3339),
+		"video_file":   filepath.Base(videoPath),
+	}
+	
+	// Determine if video is in a user subfolder
+	videoDir := filepath.Dir(videoPath)
+	var completionDir string
+	
+	// Check if video is in user_XXX subfolder
+	if strings.Contains(videoDir, "user_") {
+		userFolder := filepath.Base(videoDir)
+		completionDir = filepath.Join(s.completedFolder, userFolder)
+	} else {
+		completionDir = s.completedFolder
+	}
+	
+	// Create completion directory
+	os.MkdirAll(completionDir, 0755)
+	completionPath := filepath.Join(completionDir, 
+		strings.TrimSuffix(filepath.Base(videoPath), filepath.Ext(videoPath)) + "_results.json")
+	
+	data, _ := json.MarshalIndent(completionRecord, "", "  ")
+	if err := os.WriteFile(completionPath, data, 0644); err == nil {
+		s.logger.Info("Saved completion results", "path", completionPath)
 	}
 }
 

@@ -11,10 +11,11 @@ import (
 
 // Config represents the application configuration.
 type Config struct {
-	YouTube    YouTubeConfig    `json:"youtube"`
-	TikTok     TikTokConfig     `json:"tiktok"`
-	Watcher    WatcherConfig    `json:"watcher"`
-	Telegram   TelegramConfig   `json:"telegram,omitempty"`
+	YouTube   YouTubeConfig   `json:"youtube"`
+	TikTok    TikTokConfig    `json:"tiktok"`
+	Instagram InstagramConfig `json:"instagram"`
+	Watcher   WatcherConfig   `json:"watcher"`
+	Telegram  TelegramConfig  `json:"telegram,omitempty"`
 }
 
 // YouTubeConfig holds YouTube-specific configuration.
@@ -36,6 +37,13 @@ type AccountEntry struct {
 type TikTokConfig struct {
 	Username   string `json:"username"`
 	CookiesDir string `json:"cookies_dir,omitempty"`
+}
+
+// InstagramConfig holds Instagram-specific configuration.
+type InstagramConfig struct {
+	Username   string `json:"username"`
+	SessionDir string `json:"session_dir"`
+	APIBaseURL string `json:"api_base_url"`
 }
 
 // WatcherConfig holds folder watcher configuration.

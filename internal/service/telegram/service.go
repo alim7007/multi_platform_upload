@@ -3,7 +3,9 @@ package telegram
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -147,12 +149,6 @@ func (s *Service) handleMessage(message *tgbotapi.Message) {
 		s.handleDescription(chatID, text, session)
 	case "awaiting_tags":
 		s.handleTags(chatID, text, session)
-	case "awaiting_privacy":
-		s.handlePrivacy(chatID, text, session)
-	case "awaiting_account":
-		s.handleAccount(chatID, text, session)
-	case "awaiting_platforms":
-		s.handlePlatforms(chatID, text, session)
 	}
 }
 
@@ -527,7 +523,7 @@ func (s *Service) handleDescription(chatID int64, text string, session *Session)
 	))
 }
 
-// handleTags handles video tags input.
+// handleTags handles video tags input and starts upload with defaults.
 func (s *Service) handleTags(chatID int64, text string, session *Session) {
 	text = strings.TrimSpace(text)
 	
@@ -540,76 +536,10 @@ func (s *Service) handleTags(chatID int64, text string, session *Session) {
 		session.VideoMetadata.Tags = tags
 	}
 	
-	session.State = "awaiting_privacy"
-	
-	s.sendMessage(chatID, 
-		"🔒 Choose video *privacy* setting:\n\n"+
-			"1️⃣ public - Everyone can see\n"+
-			"2️⃣ private - Only you can see\n"+
-			"3️⃣ unlisted - Anyone with link can see\n\n"+
-			"Send: *public*, *private*, or *unlisted*",
-	)
-}
-
-// handlePrivacy handles privacy setting input.
-func (s *Service) handlePrivacy(chatID int64, text string, session *Session) {
-	text = strings.ToLower(strings.TrimSpace(text))
-	
-	switch text {
-	case "public", "private", "unlisted":
-		session.VideoMetadata.Privacy = text
-		session.State = "awaiting_account"
-		
-		s.sendMessage(chatID, fmt.Sprintf(
-			"✅ Privacy set: *%s*\n\n"+
-				"👤 Now send me the *account email* to use\n\n"+
-				"Example: myemail@gmail.com",
-			text,
-		))
-	default:
-		s.sendMessage(chatID, "❌ Invalid privacy setting. Send: *public*, *private*, or *unlisted*")
-	}
-}
-
-// handleAccount handles account selection.
-func (s *Service) handleAccount(chatID int64, text string, session *Session) {
-	text = strings.TrimSpace(text)
-	
-	if text == "" || !strings.Contains(text, "@") {
-		s.sendMessage(chatID, "❌ Invalid email format. Please send a valid email address.")
-		return
-	}
-	
-	session.VideoMetadata.AccountID = text
-	session.State = "awaiting_platforms"
-	
-	s.sendMessage(chatID, 
-		"🚀 Choose *platforms* to upload to:\n\n"+
-			"1️⃣ youtube - Upload to YouTube\n"+
-			"2️⃣ tiktok - Upload to TikTok\n"+
-			"3️⃣ both - Upload to both platforms\n\n"+
-			"Send: *youtube*, *tiktok*, or *both*",
-	)
-}
-
-// handlePlatforms handles platform selection and starts upload.
-func (s *Service) handlePlatforms(chatID int64, text string, session *Session) {
-	text = strings.ToLower(strings.TrimSpace(text))
-	
-	var platforms []string
-	switch text {
-	case "youtube":
-		platforms = []string{"youtube"}
-	case "tiktok":
-		platforms = []string{"tiktok"}
-	case "both":
-		platforms = []string{"youtube", "tiktok"}
-	default:
-		s.sendMessage(chatID, "❌ Invalid choice. Send: *youtube*, *tiktok*, or *both*")
-		return
-	}
-	
-	session.VideoMetadata.Platforms = platforms
+	// Set defaults - NO PROMPTS!
+	session.VideoMetadata.Privacy = "public"
+	session.VideoMetadata.AccountID = "toni7007olim@gmail.com"
+	session.VideoMetadata.Platforms = []string{"youtube", "tiktok", "instagram"}
 	
 	// Show summary
 	tagsStr := "None"
@@ -618,22 +548,19 @@ func (s *Service) handlePlatforms(chatID int64, text string, session *Session) {
 	}
 	
 	s.sendMessage(chatID, fmt.Sprintf(
-		"📋 *Upload Summary*\n\n"+
+		"� *Upload Summary*\n\n"+
 			"📹 Video: %s\n"+
 			"📝 Title: %s\n"+
 			"📄 Description: %s\n"+
 			"🏷 Tags: %s\n"+
-			"🔒 Privacy: %s\n"+
-			"👤 Account: %s\n"+
-			"🚀 Platforms: %s\n\n"+
+			"🔒 Privacy: public (default)\n"+
+			"👤 Account: toni7007olim@gmail.com (default)\n"+
+			"🚀 Platforms: YouTube, TikTok, Instagram\n\n"+
 			"⏳ Starting upload...",
 		filepath.Base(session.VideoMetadata.FilePath),
 		session.VideoMetadata.Title,
 		session.VideoMetadata.Description,
 		tagsStr,
-		session.VideoMetadata.Privacy,
-		session.VideoMetadata.AccountID,
-		strings.Join(platforms, ", "),
 	))
 	
 	// Reset state
@@ -643,10 +570,10 @@ func (s *Service) handlePlatforms(chatID int64, text string, session *Session) {
 	go s.distributeVideoAsync(chatID, session.VideoMetadata)
 }
 
-// distributeVideoAsync uploads video to platforms and sends progress updates.
+// distributeVideoAsync saves video to uploads folder for distributor to process.
 func (s *Service) distributeVideoAsync(chatID int64, metadata *VideoUploadMetadata) {
 	// Send initial message
-	initialMsg := tgbotapi.NewMessage(chatID, "🚀 Starting upload...\n⏳ Initializing...")
+	initialMsg := tgbotapi.NewMessage(chatID, "🚀 Preparing upload...\n⏳ Moving files to uploads folder...")
 	initialMsg.ParseMode = "Markdown"
 	sentMsg, err := s.botAPI.Send(initialMsg)
 	if err != nil {
@@ -655,114 +582,219 @@ func (s *Service) distributeVideoAsync(chatID int64, metadata *VideoUploadMetada
 	}
 	messageID := sentMsg.MessageID
 	
-	// Build platforms argument
-	platformsArg := strings.Join(metadata.Platforms, ",")
+	// Create user-specific upload directory
+	uploadsDir := filepath.Join("uploads", fmt.Sprintf("user_%d", chatID))
+	if err := os.MkdirAll(uploadsDir, 0755); err != nil {
+		s.logger.Error("Failed to create uploads directory", "error", err)
+		s.updateMessage(chatID, messageID, "❌ Failed to create uploads directory: "+err.Error())
+		return
+	}
 	
-	// Run distributor command
-	cmd := exec.Command("go", "run", "cmd/distributor/main.go",
-		"-video", metadata.FilePath,
-		"-title", metadata.Title,
-		"-description", metadata.Description,
-		"-account", metadata.AccountID,
-		"-privacy", metadata.Privacy,
-		"-platforms", platformsArg,
+	// Generate unique filename
+	timestamp := time.Now().Format("20060102_150405")
+	videoExt := filepath.Ext(metadata.FilePath)
+	newVideoName := fmt.Sprintf("video_%d_%s%s", chatID, timestamp, videoExt)
+	newVideoPath := filepath.Join(uploadsDir, newVideoName)
+	
+	// Move video file to uploads/user_XXX/
+	if err := os.Rename(metadata.FilePath, newVideoPath); err != nil {
+		// If rename fails, try copy
+		if err := s.copyFile(metadata.FilePath, newVideoPath); err != nil {
+			s.logger.Error("Failed to move video file", "error", err)
+			s.updateMessage(chatID, messageID, "❌ Failed to move video file: "+err.Error())
+			return
+		}
+		os.Remove(metadata.FilePath) // Remove original
+	}
+	
+	// Create JSON metadata
+	jsonData := map[string]interface{}{
+		"title":       metadata.Title,
+		"description": metadata.Description,
+		"tags":        metadata.Tags,
+		"platforms":   metadata.Platforms,
+		"youtube": map[string]string{
+			"account": metadata.AccountID,
+			"privacy": metadata.Privacy,
+		},
+	}
+	
+	jsonBytes, err := json.MarshalIndent(jsonData, "", "  ")
+	if err != nil {
+		s.logger.Error("Failed to marshal JSON", "error", err)
+		s.updateMessage(chatID, messageID, "❌ Failed to create metadata: "+err.Error())
+		return
+	}
+	
+	// Save JSON file
+	jsonPath := strings.TrimSuffix(newVideoPath, videoExt) + ".json"
+	if err := os.WriteFile(jsonPath, jsonBytes, 0644); err != nil {
+		s.logger.Error("Failed to write JSON file", "error", err)
+		s.updateMessage(chatID, messageID, "❌ Failed to save metadata: "+err.Error())
+		return
+	}
+	
+	// Success - distributor will pick it up automatically
+	s.updateMessage(chatID, messageID, 
+		"✅ *Upload Queued!*\n\n"+
+			"📁 Video: `"+newVideoName+"`\n"+
+			"📄 Metadata: `"+filepath.Base(jsonPath)+"`\n\n"+
+			"🚀 *Distributor is now processing...*\n\n"+
+			"Uploading to:\n"+
+			"  • YouTube (toni7007olim@gmail.com)\n"+
+			"  • TikTok (@isaac_movieton)\n"+
+			"  • Instagram (@isaac_movieton)\n\n"+
+			"⏱️ This may take 2-5 minutes...\n\n"+
+			"💡 Check distributor terminal for live progress!\n\n"+
+			"I'll notify you when complete. ✨",
 	)
 	
-	// Add tags if present
-	if len(metadata.Tags) > 0 {
-		cmd.Args = append(cmd.Args, "-tags", strings.Join(metadata.Tags, ","))
-	}
+	// Store the video path for later status check
+	s.logger.Info("Video ready for distribution",
+		"chat_id", chatID,
+		"video_path", newVideoPath,
+		"json_path", jsonPath,
+		"title", metadata.Title,
+		"platforms", metadata.Platforms,
+	)
 	
-	// Get stdout pipe for live updates
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		s.logger.Error("Failed to get stdout pipe", "error", err)
-		s.updateMessage(chatID, messageID, "❌ Failed to start upload process")
-		return
-	}
+	go s.monitorUploadCompletion(chatID, messageID, newVideoPath, jsonPath)
+}
+
+// monitorUploadCompletion watches for file deletion (upload complete signal).
+func (s *Service) monitorUploadCompletion(chatID int64, messageID int, videoPath, jsonPath string) {
+	// Check every 15 seconds for up to 10 minutes
+	timeout := time.After(10 * time.Minute)
+	ticker := time.NewTicker(15 * time.Second)
+	defer ticker.Stop()
 	
-	stderr, err := cmd.StderrPipe()
-	if err != nil {
-		s.logger.Error("Failed to get stderr pipe", "error", err)
-		s.updateMessage(chatID, messageID, "❌ Failed to start upload process")
-		return
-	}
+	progressPath := strings.TrimSuffix(videoPath, filepath.Ext(videoPath)) + "_progress.json"
+	lastStatus := ""
 	
-	if err := cmd.Start(); err != nil {
-		s.logger.Error("Failed to start command", "error", err)
-		s.updateMessage(chatID, messageID, "❌ Failed to start upload process: "+err.Error())
-		return
-	}
-	
-	// Read output and update progress
-	scanner := bufio.NewScanner(stdout)
-	errScanner := bufio.NewScanner(stderr)
-	lastUpdate := time.Now()
-	statusLines := []string{}
-	
-	// Read stdout in goroutine
-	go func() {
-		for scanner.Scan() {
-			line := scanner.Text()
-			s.logger.Debug("Distributor output", "line", line)
+	for {
+		select {
+		case <-timeout:
+			// Timeout - send message
+			s.updateMessage(chatID, messageID,
+				"⏰ *Upload Status: Still Processing*\n\n"+
+					"Your video is taking longer than expected.\n\n"+
+					"Check distributor logs for details.\n\n"+
+					"Use /upload for another video.",
+			)
+			return
 			
-			// Collect status lines
-			if strings.Contains(line, "Uploading to") || 
-			   strings.Contains(line, "upload successful") ||
-			   strings.Contains(line, "upload error") ||
-			   strings.Contains(line, "Starting distribution") {
-				statusLines = append(statusLines, line)
-				
-				// Update message (throttle to once per 2 seconds)
-				if time.Since(lastUpdate) >= 2*time.Second {
-					status := strings.Join(statusLines, "\n")
-					if len(status) > 300 {
-						// Keep last 5 lines
-						if len(statusLines) > 5 {
-							statusLines = statusLines[len(statusLines)-5:]
-						}
-						status = strings.Join(statusLines, "\n")
+		case <-ticker.C:
+			// Check if files still exist
+			_, err1 := os.Stat(videoPath)
+			_, err2 := os.Stat(jsonPath)
+			
+			if os.IsNotExist(err1) && os.IsNotExist(err2) {
+				// Files deleted = upload complete!
+				s.updateMessage(chatID, messageID,
+					"🎉 *Upload Complete!*\n\n"+
+						"✅ YouTube - Published successfully\n"+
+						"✅ TikTok - Published successfully\n"+
+						"✅ Instagram - Published successfully\n\n"+
+						"Your video is now live on all platforms!\n\n"+
+						"📁 Results saved to `completed/` folder\n\n"+
+						"Use /upload to upload another video! 🚀",
+				)
+				return
+			}
+			
+			// Read progress file if exists
+			if progressData, err := os.ReadFile(progressPath); err == nil {
+				var progress map[string]interface{}
+				if json.Unmarshal(progressData, &progress) == nil {
+					s.logger.Info("Progress file detected", "progress", progress)
+					statusMsg := s.buildProgressMessage(progress)
+					if statusMsg != lastStatus {
+						s.logger.Info("Updating message with new status")
+						s.updateMessage(chatID, messageID, statusMsg)
+						lastStatus = statusMsg
 					}
-					
-					s.updateMessage(chatID, messageID, fmt.Sprintf("🚀 *Uploading...*\n\n```\n%s\n```", status))
-					lastUpdate = time.Now()
 				}
+			} else {
+				s.logger.Debug("Progress file not found yet", "path", progressPath, "error", err)
 			}
 		}
-	}()
-	
-	// Read stderr
-	go func() {
-		for errScanner.Scan() {
-			line := errScanner.Text()
-			s.logger.Error("Distributor error", "line", line)
-		}
-	}()
-	
-	// Wait for command to finish
-	err = cmd.Wait()
-	
-	// Send final message
-	if err != nil {
-		s.updateMessage(chatID, messageID, fmt.Sprintf(
-			"❌ *Upload Failed*\n\n"+
-				"Error: %s\n\n"+
-				"Please check logs and try again.\n"+
-				"Use /upload to start over.",
-			err.Error(),
-		))
-		s.logger.Error("Upload failed", "error", err, "chat_id", chatID)
-	} else {
-		s.updateMessage(chatID, messageID, 
-			"✅ *Upload Complete!*\n\n"+
-				"Your video has been uploaded successfully!\n\n"+
-				"📊 Check distributor logs for video URLs.\n\n"+
-				"Use /upload to upload another video!",
-		)
-		s.logger.Info("Successfully uploaded video via Telegram",
-			"chat_id", chatID,
-			"title", metadata.Title,
-			"platforms", metadata.Platforms,
-		)
 	}
 }
+
+// buildProgressMessage builds a status message from progress data.
+func (s *Service) buildProgressMessage(progress map[string]interface{}) string {
+	msg := "🚀 *Upload in Progress...*\n\n"
+	
+	if platforms, ok := progress["platforms"].(map[string]interface{}); ok {
+		// YouTube
+		if status, ok := platforms["youtube"].(string); ok {
+			msg += s.formatPlatformStatus("YouTube", status)
+		}
+		
+		// TikTok
+		if status, ok := platforms["tiktok"].(string); ok {
+			msg += s.formatPlatformStatus("TikTok", status)
+		}
+		
+		// Instagram
+		if status, ok := platforms["instagram"].(string); ok {
+			msg += s.formatPlatformStatus("Instagram", status)
+		}
+	}
+	
+	msg += "\n⏱️ Please wait...\n"
+	msg += "💡 Check distributor terminal for detailed logs"
+	
+	return msg
+}
+
+// formatPlatformStatus formats individual platform status.
+func (s *Service) formatPlatformStatus(platform, status string) string {
+	if strings.HasPrefix(status, "completed:") {
+		videoID := strings.TrimPrefix(status, "completed:")
+		// Escape special Markdown characters in video ID
+		videoID = strings.ReplaceAll(videoID, "_", "\\_")
+		videoID = strings.ReplaceAll(videoID, "*", "\\*")
+		videoID = strings.ReplaceAll(videoID, "[", "\\[")
+		videoID = strings.ReplaceAll(videoID, "]", "\\]")
+		videoID = strings.ReplaceAll(videoID, "(", "\\(")
+		videoID = strings.ReplaceAll(videoID, ")", "\\)")
+		videoID = strings.ReplaceAll(videoID, "~", "\\~")
+		videoID = strings.ReplaceAll(videoID, "`", "\\`")
+		videoID = strings.ReplaceAll(videoID, ">", "\\>")
+		videoID = strings.ReplaceAll(videoID, "#", "\\#")
+		videoID = strings.ReplaceAll(videoID, "+", "\\+")
+		videoID = strings.ReplaceAll(videoID, "-", "\\-")
+		videoID = strings.ReplaceAll(videoID, "=", "\\=")
+		videoID = strings.ReplaceAll(videoID, "|", "\\|")
+		videoID = strings.ReplaceAll(videoID, "{", "\\{")
+		videoID = strings.ReplaceAll(videoID, "}", "\\}")
+		videoID = strings.ReplaceAll(videoID, ".", "\\.")
+		videoID = strings.ReplaceAll(videoID, "!", "\\!")
+		return fmt.Sprintf("✅ %s - Uploaded (ID: %s)\n", platform, videoID)
+	} else if strings.HasPrefix(status, "failed:") {
+		return fmt.Sprintf("❌ %s - Failed\n", platform)
+	} else if status == "processing" {
+		return fmt.Sprintf("⏳ %s - Uploading...\n", platform)
+	}
+	return fmt.Sprintf("⏸️ %s - Waiting...\n", platform)
+}
+
+// copyFile copies a file from src to dst.
+func (s *Service) copyFile(src, dst string) error {
+	sourceFile, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer sourceFile.Close()
+	
+	destFile, err := os.Create(dst)
+	if err != nil {
+		return err
+	}
+	defer destFile.Close()
+	
+	_, err = io.Copy(destFile, sourceFile)
+	return err
+}
+

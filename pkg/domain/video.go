@@ -72,14 +72,15 @@ func ErrInvalidVideo(msg string) error {
 type Platform string
 
 const (
-	PlatformYouTube Platform = "youtube"
-	PlatformTikTok  Platform = "tiktok"
+	PlatformYouTube   Platform = "youtube"
+	PlatformTikTok    Platform = "tiktok"
+	PlatformInstagram Platform = "instagram"
 )
 
 // IsValid checks if the platform is supported.
 func (p Platform) IsValid() bool {
 	switch p {
-	case PlatformYouTube, PlatformTikTok:
+	case PlatformYouTube, PlatformTikTok, PlatformInstagram:
 		return true
 	default:
 		return false

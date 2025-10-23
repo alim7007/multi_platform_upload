@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/alim7007/youtube_project/internal/adapter/ai"
 	"github.com/alim7007/youtube_project/internal/repository/conversation"
 	"github.com/alim7007/youtube_project/pkg/domain"
 	"github.com/alim7007/youtube_project/pkg/errors"
@@ -32,9 +33,10 @@ type Service struct {
 
 // Session represents a user's conversation state.
 type Session struct {
-	State            string // "idle", "awaiting_video", "awaiting_video_file", "awaiting_title", "awaiting_description", "awaiting_tags", "awaiting_privacy", "awaiting_account", "awaiting_platforms"
+	State            string // "idle", "awaiting_video", "awaiting_video_file", "awaiting_title", "awaiting_description", "awaiting_tags", "awaiting_ai_title", "awaiting_ai_count"
 	ConversationPath string
 	VideoMetadata    *VideoUploadMetadata
+	AIGeneration     *AIGenerationData
 	mu               sync.RWMutex
 }
 
@@ -47,6 +49,12 @@ type VideoUploadMetadata struct {
 	Privacy     string
 	AccountID   string
 	Platforms   []string
+}
+
+// AIGenerationData stores AI comment generation information.
+type AIGenerationData struct {
+	VideoTitle  string
+	NumComments int
 }
 
 // NewService creates a new Telegram bot service.
@@ -149,6 +157,10 @@ func (s *Service) handleMessage(message *tgbotapi.Message) {
 		s.handleDescription(chatID, text, session)
 	case "awaiting_tags":
 		s.handleTags(chatID, text, session)
+	case "awaiting_ai_title":
+		s.handleAITitle(chatID, text, session)
+	case "awaiting_ai_count":
+		s.handleAICount(chatID, text, session)
 	}
 }
 
@@ -170,13 +182,21 @@ func (s *Service) handleCommand(chatID int64, command string, session *Session) 
 		s.sendMessage(chatID, "👋 Welcome to YouTube Bot!\n\n"+
 			"Commands:\n"+
 			"/help - Show help\n"+
+			"/generate - Generate AI comments\n"+
 			"/post - Post comments to a video\n"+
 			"/upload - Upload video to platforms\n\n"+
-			"Send me a conversation JSON to post comments,\n"+
+			"Use /generate to create AI comments,\n"+
+			"send me a conversation JSON to post comments,\n"+
 			"or use /upload to distribute a video!")
 
 	case "help":
 		s.sendMessage(chatID, "📚 How to use:\n\n"+
+			"*For AI-Generated Comments:*\n"+
+			"1. Use /generate command\n"+
+			"2. Send prompt with title and count\n"+
+			"   Example: \"Amazing cats, generate 5 comments\"\n"+
+			"3. I'll generate and save them!\n"+
+			"4. Send video ID to post\n\n"+
 			"*For Comments:*\n"+
 			"1. Send me a conversation JSON\n"+
 			"2. I'll save it and ask for a video ID\n"+
@@ -189,6 +209,7 @@ func (s *Service) handleCommand(chatID int64, command string, session *Session) 
 			"4. Choose privacy, account, platforms\n"+
 			"5. I'll upload to all platforms!\n\n"+
 			"Commands:\n"+
+			"/generate - Generate AI comments\n"+
 			"/post - Start posting process\n"+
 			"/upload - Start upload process\n"+
 			"/cancel - Cancel current operation")
@@ -207,9 +228,20 @@ func (s *Service) handleCommand(chatID int64, command string, session *Session) 
 		s.sendMessage(chatID, "📹 Send me a video file to upload to YouTube/TikTok!\n\n"+
 			"💡 Tip: Make sure your video is in MP4 format for best compatibility.")
 
+	case "generate":
+		session.State = "awaiting_ai_title"
+		session.AIGeneration = &AIGenerationData{}
+		s.sendMessage(chatID, "🤖 AI Comment Generator\n\n"+
+			"📝 Send me your prompt:\n\n"+
+			"Examples:\n"+
+			"• \"Video title: Cat learns piano. Generate 5 comments\"\n"+
+			"• \"Amazing dogs compilation, need 3 comments\"\n"+
+			"• \"Funny videos 10 comments\"")
+
 	case "cancel":
 		session.State = "idle"
 		session.VideoMetadata = nil
+		session.AIGeneration = nil
 		s.sendMessage(chatID, "✅ Operation cancelled. Back to idle.")
 
 	default:
@@ -568,6 +600,130 @@ func (s *Service) handleTags(chatID int64, text string, session *Session) {
 	
 	// Start upload asynchronously
 	go s.distributeVideoAsync(chatID, session.VideoMetadata)
+}
+
+// handleAITitle handles the prompt input for AI comment generation.
+func (s *Service) handleAITitle(chatID int64, text string, session *Session) {
+	text = strings.TrimSpace(text)
+	
+	if text == "" {
+		s.sendMessage(chatID, "❌ Prompt cannot be empty. Please send a prompt.")
+		return
+	}
+	
+	s.sendMessage(chatID, fmt.Sprintf(
+		"🤖 Generating AI comments...\n"+
+			"� Prompt: \"%s\"\n\n"+
+			"⏳ Please wait...",
+		text,
+	))
+	
+	// Set state to awaiting_video and store the full prompt
+	session.State = "awaiting_video"
+	session.AIGeneration.VideoTitle = text // Store full prompt, not just title
+	session.AIGeneration.NumComments = 0    // Will be parsed by Cloudflare Worker
+	
+	aiData := session.AIGeneration
+	session.AIGeneration = nil
+	
+	// Generate comments
+	go s.generateAndSaveComments(chatID, aiData)
+}
+
+// handleAICount is no longer used - kept for compatibility
+func (s *Service) handleAICount(chatID int64, text string, session *Session) {
+	// This function is deprecated but kept to avoid breaking changes
+	s.sendMessage(chatID, "❌ This function is deprecated. Use /generate instead.")
+	session.State = "idle"
+}
+
+// generateAndSaveComments generates AI comments and saves them to a file.
+func (s *Service) generateAndSaveComments(chatID int64, aiData *AIGenerationData) {
+	// Get available accounts from config (all 3 accounts)
+	accounts := []string{
+		"toni7007olim@gmail.com",
+		"olimtoni7007@gmail.com",
+		"alimxan1122@gmail.com",
+	}
+	
+	// Create AI comment generator
+	generator := ai.NewCommentGenerator(accounts)
+	
+	// Generate comments
+	s.logger.Info("Generating AI comments", 
+		"chat_id", chatID, 
+		"video_title", aiData.VideoTitle,
+		"num_comments", aiData.NumComments)
+	
+	conversationFile, err := generator.GenerateComments(aiData.VideoTitle, aiData.NumComments)
+	if err != nil {
+		s.logger.Error("Failed to generate AI comments", "error", err)
+		s.sendMessage(chatID, fmt.Sprintf("❌ Failed to generate comments: %s", err.Error()))
+		return
+	}
+	
+	// Save to file
+	filename := filepath.Join(s.conversationsDir, fmt.Sprintf("user_%d.json", chatID))
+	if err := conversationFile.SaveToFile(filename); err != nil {
+		s.logger.Error("Failed to save conversation file", "error", err)
+		s.sendMessage(chatID, fmt.Sprintf("❌ Failed to save conversation: %s", err.Error()))
+		return
+	}
+	
+	s.logger.Info("AI comments saved successfully", "chat_id", chatID, "file", filename)
+	
+	// Update session conversation path
+	s.sessionsMu.Lock()
+	if session := s.sessions[chatID]; session != nil {
+		session.ConversationPath = filename
+		// Make sure state is set to awaiting_video if not already
+		if session.State != "awaiting_video" {
+			session.State = "awaiting_video"
+		}
+	}
+	s.sessionsMu.Unlock()
+	
+	// Send success message with prompt for video ID
+	s.sendMessage(chatID, fmt.Sprintf(
+		"✅ *AI Comments Generated!*\n\n"+
+			"📊 Generated %d comments\n"+
+			"💾 Saved to: `user_%d.json`\n\n"+
+			"📝 Preview:\n%s\n\n"+
+			"🎬 *Now send me the YouTube video ID* to post these comments!",
+		len(conversationFile.Comments),
+		chatID,
+		s.formatCommentsPreview(conversationFile.Comments, 3),
+	))
+}
+
+// formatCommentsPreview formats a preview of comments for display.
+func (s *Service) formatCommentsPreview(comments []ai.EnrichedComment, maxDisplay int) string {
+	preview := ""
+	count := 0
+	
+	for _, comment := range comments {
+		if count >= maxDisplay {
+			preview += fmt.Sprintf("\n... and %d more", len(comments)-maxDisplay)
+			break
+		}
+		
+		if comment.Parent == nil || *comment.Parent == "" {
+			// Top-level comment
+			preview += fmt.Sprintf("\n💬 %s", comment.Text)
+		} else {
+			// Reply
+			prefix := "  ↳"
+			if comment.Mention != nil && *comment.Mention != "" {
+				preview += fmt.Sprintf("\n%s @%s %s", prefix, *comment.Mention, comment.Text)
+			} else {
+				preview += fmt.Sprintf("\n%s %s", prefix, comment.Text)
+			}
+		}
+		
+		count++
+	}
+	
+	return preview
 }
 
 // distributeVideoAsync saves video to uploads folder for distributor to process.

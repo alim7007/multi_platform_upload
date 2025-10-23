@@ -17,6 +17,17 @@ token_*.json
 
 bot_conversations/
 
+# AI debug responses
+ai_responses/
+
 test.json
 
 *mp4
+
+uploads/
+
+# Ignore all .md files in root directory
+/*.md
+
+# But don't ignore README.md in root
+!/README.md
